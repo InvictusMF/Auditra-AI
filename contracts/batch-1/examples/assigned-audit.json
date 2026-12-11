@@ -1,0 +1,32 @@
+{
+  "audit_id": "aud_2026_12_voltra_s17",
+  "company": {
+    "company_id": "comp_voltra",
+    "name": "Voltra Electronics Retail"
+  },
+  "outlet": {
+    "outlet_id": "outlet_voltra_s17",
+    "name": "Voltra Electronics - Sector 17 Flagship",
+    "city": "Chandigarh"
+  },
+  "checklist": {
+    "checklist_id": "chk_retail_compliance",
+    "version": "1.0.0"
+  },
+  "assigned_auditor": {
+    "user_id": "usr_auditor_01",
+    "display_name": "Rohan Kulkarni"
+  },
+  "status": "assigned",
+  "due_at": "2026-12-18T18:00:00Z",
+  "rules": [
+    {
+      "rule_id": "rule_counter_unobstructed",
+      "title": "Counter Unobstructed",
+      "criterion": "The entire checkout and service counter surface and its direct customer approach path must remain clear of boxes, promotional standees, loose cables, and temporary clutter.",
+      "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+      "evidence_required": true,
+      "latest_evidence_id": null
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+# Development-only PostgreSQL configuration for Auditra AI.
+# Host port defaults to 5432 (override via POSTGRES_PORT in root `.env`).
+# Service name: postgres
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-auditra}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-auditra_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-auditra_dev}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - auditra_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-auditra} -d $${POSTGRES_DB:-auditra_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  auditra_pgdata:
+    name: auditra_pgdata

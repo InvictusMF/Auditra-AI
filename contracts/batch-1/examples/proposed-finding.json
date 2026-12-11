@@ -1,0 +1,10 @@
+{
+  "finding_id": "fnd_20261211_s17_counter_01",
+  "audit_id": "aud_2026_12_voltra_s17",
+  "rule_id": "rule_counter_unobstructed",
+  "evidence_id": "ev_20261211_s17_counter_01",
+  "processing_status": "completed",
+  "proposed_outcome": "insufficient_evidence",
+  "observation": "The checkout counter surface is visible and clear, but the photo is cropped above floor level and omits the customer approach path required by the rule.",
+  "advisory_only": true
+}

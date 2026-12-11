@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+:root {
+  --surface-page: #fafaf9;
+  --surface-panel: #ffffff;
+  --surface-subtle: #f4f4f5;
+  --ink-primary: #18181b;
+  --ink-secondary: #52525b;
+  --border-subtle: #e4e4e7;
+  --accent-primary: #1d4ed8;
+  --accent-primary-hover: #1e40af;
+}
+
+body {
+  background-color: var(--surface-page);
+  color: var(--ink-primary);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+}
+
+::selection {
+  background-color: #dbeafe;
+  color: #1e3a8a;
+}

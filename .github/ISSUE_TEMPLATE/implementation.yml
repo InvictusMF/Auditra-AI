@@ -1,0 +1,75 @@
+name: Implementation Issue
+description: Scoped Batch implementation task for Auditra AI (three parallel issues per batch).
+title: "[Batch X] <Short task summary>"
+labels: ["implementation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Each batch contains three parallel issues owned individually by Faaiz (web), Uchit (backend/DB), and Veer (vision/evaluation). Coordinate any change to `contracts/` with the teammate consuming it.
+  - type: dropdown
+    id: batch
+    attributes:
+      label: Batch
+      description: Which batch does this issue belong to?
+      options:
+        - Batch 1
+        - Batch 2
+        - Batch 3
+        - Batch 4
+        - Batch 5
+    validations:
+      required: true
+  - type: dropdown
+    id: owner
+    attributes:
+      label: Owner
+      description: Primary contributor responsible for this issue.
+      options:
+        - Faaiz (Web & Frontend Integration)
+        - Uchit (Backend, Persistence & Private Evidence API)
+        - Veer (Vision Analysis, Gemini Adapter & Evaluation)
+    validations:
+      required: true
+  - type: textarea
+    id: user_outcome
+    attributes:
+      label: User Outcome
+      description: What concrete capability or screen behavior does this issue deliver?
+      placeholder: Dealer uploads a photo of the checkout counter and sees a pending analysis status correlated to that evidence ID.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope (In and Out)
+      description: List files/routes/modules in scope and explicitly note what stays out of scope for this issue.
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Shared Inputs and Dependencies
+      description: Reference the contract files, Python types, or API routes this issue consumes or exposes.
+      placeholder: "Consumes contracts/batch-1/examples/assigned-audit.json and auditra.vision.contracts.ProposedFinding"
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: Verifiable checks required before this issue can be merged.
+      placeholder: |
+        - [ ] Unit/integration tests pass
+        - [ ] Lint and typecheck pass
+        - [ ] Shared contract examples remain valid
+    validations:
+      required: true
+  - type: textarea
+    id: failure_case
+    attributes:
+      label: One Failure Case to Verify
+      description: Describe at least one realistic failure or degraded-state scenario and the expected safe behavior.
+      placeholder: Cropped photo omitting the customer approach returns processing_status="completed" and proposed_outcome="insufficient_evidence", or unavailable Gemini API returns processing_status="provider_unavailable".
+    validations:
+      required: true

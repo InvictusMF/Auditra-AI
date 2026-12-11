@@ -1,0 +1,11 @@
+{
+  "evidence_id": "ev_20261211_s17_counter_01",
+  "audit_id": "aud_2026_12_voltra_s17",
+  "rule_id": "rule_counter_unobstructed",
+  "uploaded_by": "usr_dealer_s17",
+  "media_type": "image/jpeg",
+  "byte_size": 482910,
+  "private_url": "/api/v1/evidence/ev_20261211_s17_counter_01/file",
+  "processing_status": "pending",
+  "uploaded_at": "2026-12-11T14:22:10Z"
+}
