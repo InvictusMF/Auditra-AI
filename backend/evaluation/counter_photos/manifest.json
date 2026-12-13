@@ -1,0 +1,36 @@
+{
+  "audit_id": "aud_2026_12_voltra_s17",
+  "rule_id": "rule_counter_unobstructed",
+  "rule_criterion": "The entire checkout and service counter surface and its direct customer approach path must remain clear of boxes, promotional standees, loose cables, and temporary clutter.",
+  "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+  "cases": [
+    {
+      "case_id": "case_1",
+      "image": "clear_counter.jpg",
+      "expected_outcome": "pass",
+      "description": "Clear checkout counter and unobstructed customer approach.",
+      "provenance": "AI-generated synthetic retail sample (1344x756 JPEG, no people, faces, or PII)."
+    },
+    {
+      "case_id": "case_2",
+      "image": "obstructed_counter.jpg",
+      "expected_outcome": "fail",
+      "description": "Visible obstruction on the checkout counter or customer approach.",
+      "provenance": "AI-generated synthetic retail sample (1344x756 JPEG, no people, faces, or PII)."
+    },
+    {
+      "case_id": "case_3",
+      "image": "cropped_approach.jpg",
+      "expected_outcome": "insufficient_evidence",
+      "description": "Image is cropped and does not show the complete customer approach.",
+      "provenance": "AI-generated synthetic retail sample (1344x756 JPEG, no people, faces, or PII)."
+    },
+    {
+      "case_id": "case_4",
+      "image": "corrected_counter.jpg",
+      "expected_outcome": "pass",
+      "description": "Previously obstructed scene after removal of the obstruction.",
+      "provenance": "AI-generated synthetic retail edit derived from obstructed_counter.jpg with boxes, cables, and standee removed (1344x756 JPEG, no people, faces, or PII)."
+    }
+  ]
+}

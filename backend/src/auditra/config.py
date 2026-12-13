@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -32,6 +32,16 @@ class Settings(BaseSettings):
     )
     db_connect_timeout_seconds: int = Field(default=3, ge=1, le=30)
     db_check_timeout_ms: int = Field(default=2000, ge=250, le=10000)
+    gemini_api_key: str | None = Field(default=None, repr=False)
+    gemini_model: str = Field(default="gemini-4-hydrogen", min_length=1)
+    gemini_timeout_seconds: int = Field(default=30, ge=1, le=120)
+
+    @field_validator("gemini_api_key", mode="before")
+    @classmethod
+    def _empty_key_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 @lru_cache(maxsize=1)

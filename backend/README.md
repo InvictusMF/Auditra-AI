@@ -71,3 +71,99 @@ uv run python -c "from auditra.vision.contracts import AnalysisRequest, Proposed
 ```
 
 [`tests/test_vision_contract.py`](tests/test_vision_contract.py) verifies that [`../contracts/batch-1/examples/proposed-finding.json`](../contracts/batch-1/examples/proposed-finding.json) validates against `ProposedFinding` and matches the IDs across all Batch 1 fixture files.
+
+## Vision Analysis (Gemini Adapter)
+
+`auditra.vision.gemini.GeminiVisionAnalyzer` implements `auditra.vision.contracts.VisionAnalyzer` synchronously using the `google-genai` Interactions API while keeping [`src/auditra/vision/contracts.py`](src/auditra/vision/contracts.py) free of model SDK imports.
+
+### Configuration
+
+Set your local Gemini credentials in `backend/.env` (ignored by Git; copy from [`backend/.env.example`](.env.example) or [`../.env.example`](../.env.example) and never commit real keys):
+
+```ini
+AUDITRA_GEMINI_API_KEY=<your-local-api-key>
+AUDITRA_GEMINI_MODEL=gemini-4-hydrogen
+AUDITRA_GEMINI_TIMEOUT_SECONDS=30
+```
+
+### Standalone Local CLI Runner
+
+Analyze a local counter image without starting PostgreSQL, FastAPI, or the web frontend:
+
+```powershell
+uv run python -m auditra.vision.cli path\to\counter.jpg
+```
+
+### Four-Photo Batch Evaluation
+
+1. Place four permitted, non-sensitive counter photographs inside `backend/evaluation/counter_photos/` matching [`evaluation/counter_photos/manifest.json`](evaluation/counter_photos/manifest.json):
+   - `clear_counter.jpg` (expected: `pass`)
+   - `obstructed_counter.jpg` (expected: `fail`)
+   - `cropped_approach.jpg` (expected: `insufficient_evidence`)
+   - `corrected_counter.jpg` (expected: `pass`)
+   - Supported formats: JPEG (`.jpg` / `.jpeg`), PNG (`.png`), or WebP (`.webp`). If using PNG or WebP filenames, update the corresponding `image` entry in `manifest.json`.
+2. Ensure `AUDITRA_GEMINI_API_KEY` is set in `backend/.env`.
+3. Run the evaluation from `backend/`:
+
+```powershell
+uv run python -m auditra.vision.evaluate
+```
+
+4. Inspect the generated reports in `backend/evaluation/reports/`:
+   - `evaluation_report.json` — summary metrics (`completed_cases`, `correct_predictions`, `incorrect_predictions`, `provider_errors`, `processing_errors`, `input_errors`, `accuracy_on_completed`) and per-case details.
+   - `evaluation_report.csv` — tabular expected vs. actual outcomes, processing statuses, result categories, and observations.
+   - Accuracy is computed strictly over `completed` cases (`correct_predictions / completed_cases`); `provider_unavailable`, `failed`, and missing-image cases are tracked separately as errors and never counted as predictions.
+
+### Python Invocation Example
+
+```python
+from auditra.vision.contracts import AnalysisRequest
+from auditra.vision.gemini import GeminiVisionAnalyzer
+
+analyzer = GeminiVisionAnalyzer()
+finding = analyzer.analyze(
+    AnalysisRequest(
+        audit_id="aud_2026_12_voltra_s17",
+        rule_id="rule_counter_unobstructed",
+        rule_criterion=(
+            "The entire checkout and service counter surface and its direct "
+            "customer approach path must remain clear of boxes, promotional "
+            "standees, loose cables, and temporary clutter."
+        ),
+        required_view="Full checkout counter and unobstructed customer approach captured in one frame.",
+        evidence_id="ev_20261211_s17_counter_01",
+        image_bytes=image_bytes,
+        media_type="image/jpeg",
+    )
+)
+```
+
+### Example `completed` Response
+
+```json
+{
+  "finding_id": "fnd_4a7f2b91c0d84e31",
+  "audit_id": "aud_2026_12_voltra_s17",
+  "rule_id": "rule_counter_unobstructed",
+  "evidence_id": "ev_20261211_s17_counter_01",
+  "processing_status": "completed",
+  "proposed_outcome": "insufficient_evidence",
+  "observation": "The checkout counter surface is visible and clear, but the photo is cropped above floor level and omits the customer approach path.",
+  "advisory_only": true
+}
+```
+
+### Example `provider_unavailable` Response
+
+```json
+{
+  "finding_id": "fnd_9c12e8b0a3414f02",
+  "audit_id": "aud_2026_12_voltra_s17",
+  "rule_id": "rule_counter_unobstructed",
+  "evidence_id": "ev_20261211_s17_counter_01",
+  "processing_status": "provider_unavailable",
+  "proposed_outcome": null,
+  "observation": "Gemini API credentials are not configured; set AUDITRA_GEMINI_API_KEY to run vision analysis.",
+  "advisory_only": true
+}
+```
