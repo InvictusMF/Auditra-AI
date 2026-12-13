@@ -1,14 +1,17 @@
 @import "tailwindcss";
 
 :root {
-  --surface-page: #fafaf9;
+  --surface-page: #f8fafc;
   --surface-panel: #ffffff;
-  --surface-subtle: #f4f4f5;
-  --ink-primary: #18181b;
-  --ink-secondary: #52525b;
-  --border-subtle: #e4e4e7;
-  --accent-primary: #1d4ed8;
-  --accent-primary-hover: #1e40af;
+  --surface-subtle: #f1f5f9;
+  --ink-primary: #0f172a;
+  --ink-secondary: #475569;
+  --border-subtle: #e2e8f0;
+  --accent-primary: #2563eb;
+  --accent-primary-hover: #1d4ed8;
+  --status-success: #15803d;
+  --status-warning: #b45309;
+  --status-error: #b91c1c;
 }
 
 body {
@@ -20,4 +23,15 @@ body {
 ::selection {
   background-color: #dbeafe;
   color: #1e3a8a;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

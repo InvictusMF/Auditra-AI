@@ -31,7 +31,7 @@ function StatusBadge({
 }) {
   if (tone === "checking") {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-700">
+      <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
         <Clock size={14} weight="bold" aria-hidden="true" />
         <span>{label}</span>
       </span>
@@ -116,19 +116,19 @@ export function ApiStatusPanel() {
   return (
     <section
       aria-labelledby="runtime-connectivity-heading"
-      className="rounded-lg border border-zinc-200 bg-white shadow-xs"
+      className="rounded-lg border border-slate-200 bg-white shadow-xs"
     >
-      <div className="flex flex-col gap-3 border-b border-zinc-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2
             id="runtime-connectivity-heading"
-            className="text-base font-semibold text-zinc-900"
+            className="text-base font-semibold text-slate-900"
           >
             Runtime service checks
           </h2>
-          <p className="mt-0.5 text-sm text-zinc-600">
+          <p className="mt-0.5 text-sm text-slate-600">
             Target API base URL:{" "}
-            <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-xs text-zinc-800">
+            <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">
               {apiBaseUrl}
             </code>
           </p>
@@ -138,7 +138,7 @@ export function ApiStatusPanel() {
           type="button"
           onClick={() => void runChecks()}
           disabled={snapshot.isChecking}
-          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-md bg-blue-700 px-3.5 py-2 text-sm font-medium text-white transition-transform hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
         >
           <ArrowsClockwise
             size={16}
@@ -150,22 +150,22 @@ export function ApiStatusPanel() {
         </button>
       </div>
 
-      <div className="divide-y divide-zinc-200" role="status" aria-live="polite">
+      <div className="divide-y divide-slate-200" role="status" aria-live="polite">
         <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold text-zinc-900">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
                 API connectivity
               </h3>
-              <code className="font-mono text-xs text-zinc-600">
+              <code className="font-mono text-xs text-slate-600">
                 GET /health/live
               </code>
             </div>
-            <p className="text-sm text-zinc-600">
+            <p className="text-sm text-slate-600">
               Confirms the FastAPI process is reachable. Does not test PostgreSQL.
             </p>
             {snapshot.liveness?.kind === "ok" && (
-              <p className="font-mono text-xs text-zinc-700 tabular-nums">
+              <p className="font-mono text-xs text-slate-700 tabular-nums">
                 Service {snapshot.liveness.payload.service} v
                 {snapshot.liveness.payload.version} responded HTTP{" "}
                 {snapshot.liveness.httpStatus} at {snapshot.liveness.checkedAt}
@@ -188,19 +188,19 @@ export function ApiStatusPanel() {
 
         <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold text-zinc-900">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
                 Database readiness
               </h3>
-              <code className="font-mono text-xs text-zinc-600">
+              <code className="font-mono text-xs text-slate-600">
                 GET /health/ready
               </code>
             </div>
-            <p className="text-sm text-zinc-600">
+            <p className="text-sm text-slate-600">
               Runs a bounded PostgreSQL query check through the API.
             </p>
             {snapshot.readiness?.kind === "ok" && (
-              <p className="font-mono text-xs text-zinc-700 tabular-nums">
+              <p className="font-mono text-xs text-slate-700 tabular-nums">
                 PostgreSQL {snapshot.readiness.payload.database} (HTTP{" "}
                 {snapshot.readiness.httpStatus}) at{" "}
                 {snapshot.readiness.checkedAt}

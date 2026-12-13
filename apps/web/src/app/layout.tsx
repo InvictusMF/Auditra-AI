@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { AppHeader } from "@/components/AppHeader";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -13,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Auditra AI | Foundation Status",
+  title: "Auditra AI | Visual Compliance Auditing",
   description:
-    "Visual compliance auditing platform foundation verifying runtime API connectivity and database readiness.",
+    "Visual compliance auditing platform for retail outlets: dealer evidence submission, advisory AI inspection, and auditor review.",
 };
 
 export default function RootLayout({
@@ -25,7 +26,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable}`}>
-      <body className="min-h-[100dvh] antialiased">{children}</body>
+      <body className="min-h-[100dvh] bg-[var(--surface-page)] text-[var(--ink-primary)] antialiased">
+        <AppHeader />
+        {children}
+      </body>
     </html>
   );
 }
