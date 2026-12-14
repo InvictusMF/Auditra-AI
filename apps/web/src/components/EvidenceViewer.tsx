@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowsClockwise,
   ArrowsOutSimple,
@@ -28,6 +28,19 @@ export function EvidenceViewer({
   isRechecking,
 }: EvidenceViewerProps) {
   const [isEnlarged, setIsEnlarged] = useState(false);
+  const enlargeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasEnlargedRef = useRef(false);
+
+  useEffect(() => {
+    if (isEnlarged) {
+      wasEnlargedRef.current = true;
+      closeButtonRef.current?.focus();
+    } else if (wasEnlargedRef.current) {
+      wasEnlargedRef.current = false;
+      enlargeButtonRef.current?.focus();
+    }
+  }, [isEnlarged]);
 
   useEffect(() => {
     if (!isEnlarged) {
@@ -76,9 +89,10 @@ export function EvidenceViewer({
 
         {image.status === "loaded" && (
           <button
+            ref={enlargeButtonRef}
             type="button"
             onClick={() => setIsEnlarged(true)}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
             <ArrowsOutSimple size={14} weight="bold" aria-hidden="true" />
             <span>Enlarge</span>
@@ -174,9 +188,10 @@ export function EvidenceViewer({
                 {image.evidenceId}
               </span>
               <button
+                ref={closeButtonRef}
                 type="button"
                 onClick={() => setIsEnlarged(false)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-md text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
                 aria-label="Close enlarged photograph"
               >
                 <X size={18} weight="bold" aria-hidden="true" />

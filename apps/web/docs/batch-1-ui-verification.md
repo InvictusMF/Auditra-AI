@@ -38,13 +38,13 @@ Working directory: `apps/web/`
 
 ## Backend Prerequisites & Integration Status
 
-- **Veer (Issue #5, merged in `#6`):** Gemini adapter (`auditra.vision.gemini.GeminiVisionAnalyzer`) and the four staged synthetic counter photos (`backend/evaluation/counter_photos/clear_counter.jpg`, `obstructed_counter.jpg`, `cropped_approach.jpg`, `corrected_counter.jpg`) are present on `main`.
-- **Uchit (Issue #4, pending merge):** At the time of this PR, `backend/src/auditra/main.py` only exposes `GET /health/live` and `GET /health/ready`. The four `/api/v1/...` Batch 1 routes defined in [`contracts/batch-1/README.md`](../../../contracts/batch-1/README.md) are not yet merged into `main`:
+- **Veer (Issue #5, merged in `#6`):** Gemini adapter (`auditra.vision.gemini.GeminiVisionAnalyzer`) and the four staged synthetic counter photos (`backend/evaluation/counter_photos/clear_counter.jpg`, `obstructed_counter.jpg`, `cropped_approach.jpg`, `corrected_counter.jpg`) are integrated on `main`.
+- **Uchit (Issue #4, merged in `#8`):** `backend/src/auditra/main.py` serves `GET /health/live`, `GET /health/ready`, and all four `/api/v1/...` Batch 1 routes defined in [`contracts/batch-1/README.md`](../../../contracts/batch-1/README.md):
   - `GET /api/v1/audits/{audit_id}` (authoritative `rules[].latest_evidence_id`)
   - `POST /api/v1/audits/{audit_id}/rules/{rule_id}/evidence` (`201 Created`)
   - `GET /api/v1/evidence/{evidence_id}/file` (private binary image stream)
   - `GET /api/v1/audits/{audit_id}/rules/{rule_id}/finding` (`ProposedFinding`)
-- Live foundation checks (`/health/live`, `/health/ready`) were verified against the running FastAPI backend (`uvicorn auditra.main:app`). Batch 1 `/api/v1/...` UI flows were verified using an isolated contract-conforming test server serving Veer's four staged photos, and live backend integration remains pending until Issue #4 merges.
+- Live Batch 1 integration uses local PostgreSQL (`auditra_dev`), FastAPI (`127.0.0.1:8000`), Next.js (`localhost:3000`), and `X-Auditra-User-Id` development headers (`usr_dealer_s17` / `usr_auditor_01`).
 
 ## Supported Photo Formats
 

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BATCH_1_AUDIT_ID,
+  BATCH_1_DEV_AUDITOR_USER_ID,
   BATCH_1_OUTLET_ID,
   BATCH_1_RULE_ID,
   validateBatch1AuditScope,
@@ -67,7 +68,10 @@ export function useAuditReview(
     const requestGeneration = ++generationRef.current;
     setState((prev) => beginReviewCheck(prev, requestGeneration));
 
-    const auditResult = await getAudit(auditId, { signal: controller.signal });
+    const auditResult = await getAudit(auditId, {
+      signal: controller.signal,
+      userId: BATCH_1_DEV_AUDITOR_USER_ID,
+    });
     if (
       !isMountedRef.current ||
       controller.signal.aborted ||
@@ -131,6 +135,7 @@ export function useAuditReview(
 
     const imagePromise = getEvidenceFile({
       evidenceId: authoritativeEvidenceId,
+      userId: BATCH_1_DEV_AUDITOR_USER_ID,
       signal: controller.signal,
     }).then((imgResult) => {
       if (
@@ -178,6 +183,7 @@ export function useAuditReview(
     const findingPromise = getFinding({
       auditId,
       ruleId,
+      userId: BATCH_1_DEV_AUDITOR_USER_ID,
       signal: controller.signal,
     }).then((findingResult) => {
       if (

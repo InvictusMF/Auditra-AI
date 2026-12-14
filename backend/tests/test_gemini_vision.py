@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from google.genai import errors as genai_errors
+from google.genai import _interactions_errors as interactions_errors
 from google.genai._gaos import errors as gaos_errors
 from google.genai._gaos.types.interactions.error import Error as GaosErrorDetail
 import httpx
@@ -173,6 +174,7 @@ def test_analyze_sends_criterion_required_view_and_encoded_image() -> None:
     }
     assert call["response_format"]["type"] == "text"
     assert call["response_format"]["mime_type"] == "application/json"
+    assert call["timeout"] == 15.0
 
 
 def test_analyze_generates_unique_finding_ids_and_preserves_identifiers() -> None:
@@ -402,6 +404,88 @@ def test_bad_request_400_returns_failed() -> None:
     assert finding.proposed_outcome is None
 
 
+def test_interactions_timeout_and_connection_errors_return_provider_unavailable() -> None:
+    req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1/interactions")
+    for exc in (
+        interactions_errors.APITimeoutError(request=req),
+        interactions_errors.APIConnectionError(message="network reset", request=req),
+    ):
+        analyzer = GeminiVisionAnalyzer(
+            settings=_make_settings(),
+            client=_FakeClient(lambda _kw, err=exc: (_ for _ in ()).throw(err)),
+        )
+        finding = analyzer.analyze(_make_request())
+        assert finding.processing_status == ProcessingStatus.PROVIDER_UNAVAILABLE
+        assert finding.proposed_outcome is None
+
+
+@pytest.mark.parametrize(
+    ("status_code", "exc_cls", "expected_status"),
+    [
+        (429, interactions_errors.RateLimitError, ProcessingStatus.PROVIDER_UNAVAILABLE),
+        (401, interactions_errors.AuthenticationError, ProcessingStatus.PROVIDER_UNAVAILABLE),
+        (403, interactions_errors.PermissionDeniedError, ProcessingStatus.PROVIDER_UNAVAILABLE),
+        (503, interactions_errors.InternalServerError, ProcessingStatus.PROVIDER_UNAVAILABLE),
+        (400, interactions_errors.BadRequestError, ProcessingStatus.FAILED),
+    ],
+)
+def test_interactions_status_errors_map_correctly(
+    status_code: int,
+    exc_cls: type[interactions_errors.APIStatusError],
+    expected_status: ProcessingStatus,
+) -> None:
+    raw_res = _make_httpx_response(
+        status_code,
+        {"error": {"code": status_code, "message": f"HTTP {status_code}"}},
+    )
+    exc = exc_cls(f"Error code: {status_code}", response=raw_res, body=None)
+
+    analyzer = GeminiVisionAnalyzer(
+        settings=_make_settings(),
+        client=_FakeClient(lambda _kw: (_ for _ in ()).throw(exc)),
+    )
+    request = _make_request()
+    finding = analyzer.analyze(request)
+
+    assert finding.processing_status == expected_status
+    assert finding.proposed_outcome is None
+
+
+def test_interactions_response_validation_error_returns_failed() -> None:
+    raw_res = _make_httpx_response(200, {"unexpected": "shape"})
+    exc = interactions_errors.APIResponseValidationError(
+        response=raw_res,
+        body={"unexpected": "shape"},
+    )
+    analyzer = GeminiVisionAnalyzer(
+        settings=_make_settings(),
+        client=_FakeClient(lambda _kw: (_ for _ in ()).throw(exc)),
+    )
+
+    finding = analyzer.analyze(_make_request())
+    assert finding.processing_status == ProcessingStatus.FAILED
+    assert finding.proposed_outcome is None
+
+
+def test_continuation_interrupted_error_returns_provider_unavailable() -> None:
+    exc = genai_errors.ContinuationInterruptedError(
+        "Timed out during continuation",
+        interaction_id="ix_1",
+        continuation_token="tok_1",
+    )
+    exc.__cause__ = TimeoutError("deadline exceeded")
+
+    analyzer = GeminiVisionAnalyzer(
+        settings=_make_settings(),
+        client=_FakeClient(lambda _kw: (_ for _ in ()).throw(exc)),
+    )
+    request = _make_request()
+    finding = analyzer.analyze(request)
+
+    assert finding.processing_status == ProcessingStatus.PROVIDER_UNAVAILABLE
+    assert finding.proposed_outcome is None
+
+
 @pytest.mark.parametrize(
     "raw_output",
     [
@@ -424,6 +508,88 @@ def test_malformed_model_output_returns_failed(raw_output: str) -> None:
     finding = analyzer.analyze(request)
 
     assert finding.processing_status == ProcessingStatus.FAILED
+    assert finding.proposed_outcome is None
+
+
+def test_interactions_timeout_and_connection_errors_return_provider_unavailable() -> None:
+    req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1/interactions")
+    for exc in (
+        interactions_errors.APITimeoutError(request=req),
+        interactions_errors.APIConnectionError(message="network reset", request=req),
+    ):
+        analyzer = GeminiVisionAnalyzer(
+            settings=_make_settings(),
+            client=_FakeClient(lambda _kw, err=exc: (_ for _ in ()).throw(err)),
+        )
+        finding = analyzer.analyze(_make_request())
+        assert finding.processing_status == ProcessingStatus.PROVIDER_UNAVAILABLE
+        assert finding.proposed_outcome is None
+
+
+@pytest.mark.parametrize(
+    ("status_code", "exc_cls", "expected_status"),
+    [
+        (429, interactions_errors.RateLimitError, ProcessingStatus.PROVIDER_UNAVAILABLE),
+        (401, interactions_errors.AuthenticationError, ProcessingStatus.PROVIDER_UNAVAILABLE),
+        (403, interactions_errors.PermissionDeniedError, ProcessingStatus.PROVIDER_UNAVAILABLE),
+        (503, interactions_errors.InternalServerError, ProcessingStatus.PROVIDER_UNAVAILABLE),
+        (400, interactions_errors.BadRequestError, ProcessingStatus.FAILED),
+    ],
+)
+def test_interactions_status_errors_map_correctly(
+    status_code: int,
+    exc_cls: type[interactions_errors.APIStatusError],
+    expected_status: ProcessingStatus,
+) -> None:
+    raw_res = _make_httpx_response(
+        status_code,
+        {"error": {"code": status_code, "message": f"HTTP {status_code}"}},
+    )
+    exc = exc_cls(f"Error code: {status_code}", response=raw_res, body=None)
+
+    analyzer = GeminiVisionAnalyzer(
+        settings=_make_settings(),
+        client=_FakeClient(lambda _kw: (_ for _ in ()).throw(exc)),
+    )
+    request = _make_request()
+    finding = analyzer.analyze(request)
+
+    assert finding.processing_status == expected_status
+    assert finding.proposed_outcome is None
+
+
+def test_interactions_response_validation_error_returns_failed() -> None:
+    raw_res = _make_httpx_response(200, {"unexpected": "shape"})
+    exc = interactions_errors.APIResponseValidationError(
+        response=raw_res,
+        body={"unexpected": "shape"},
+    )
+    analyzer = GeminiVisionAnalyzer(
+        settings=_make_settings(),
+        client=_FakeClient(lambda _kw: (_ for _ in ()).throw(exc)),
+    )
+
+    finding = analyzer.analyze(_make_request())
+    assert finding.processing_status == ProcessingStatus.FAILED
+    assert finding.proposed_outcome is None
+
+
+def test_continuation_interrupted_error_returns_provider_unavailable() -> None:
+    exc = genai_errors.ContinuationInterruptedError(
+        "Timed out during continuation",
+        interaction_id="ix_1",
+        continuation_token="tok_1",
+    )
+    exc.__cause__ = TimeoutError("deadline exceeded")
+
+    analyzer = GeminiVisionAnalyzer(
+        settings=_make_settings(),
+        client=_FakeClient(lambda _kw: (_ for _ in ()).throw(exc)),
+    )
+    request = _make_request()
+    finding = analyzer.analyze(request)
+
+    assert finding.processing_status == ProcessingStatus.PROVIDER_UNAVAILABLE
     assert finding.proposed_outcome is None
     assert finding.audit_id == request.audit_id
     assert finding.rule_id == request.rule_id

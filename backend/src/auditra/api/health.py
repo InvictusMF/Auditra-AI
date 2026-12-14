@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from auditra.config import Settings, get_settings
+from auditra.api.dependencies import get_request_settings
+from auditra.config import Settings
 from auditra.db import check_database_ready
 
 router = APIRouter(prefix="/health", tags=["health"])
@@ -31,7 +32,7 @@ class ReadinessResponse(BaseModel):
 
 def verify_database_connectivity(
     request: Request,
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_request_settings),
 ) -> bool:
     """Check whether the application's configured database accepts queries."""
     engine = request.app.state.engine
@@ -39,7 +40,7 @@ def verify_database_connectivity(
 
 
 @router.get("/live", response_model=LivenessResponse)
-def health_live(settings: Settings = Depends(get_settings)) -> LivenessResponse:
+def health_live(settings: Settings = Depends(get_request_settings)) -> LivenessResponse:
     """Confirm the API process is alive without touching PostgreSQL."""
     return LivenessResponse(
         status="live",

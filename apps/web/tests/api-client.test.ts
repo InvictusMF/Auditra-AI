@@ -7,9 +7,15 @@ import {
   getAudit,
   getEvidenceFile,
   getFinding,
+  isLocalApiBaseUrl,
   uploadEvidence,
 } from "../src/lib/api";
-import { BATCH_1_AUDIT_ID, BATCH_1_RULE_ID } from "../src/lib/audit-types";
+import {
+  BATCH_1_AUDIT_ID,
+  BATCH_1_DEV_AUDITOR_USER_ID,
+  BATCH_1_DEV_DEALER_USER_ID,
+  BATCH_1_RULE_ID,
+} from "../src/lib/audit-types";
 
 const originalFetch = globalThis.fetch;
 
@@ -240,5 +246,38 @@ describe("API client Batch 1 integration and foundation regression", () => {
     if (res.kind === "http_error") {
       assert.equal(res.detail, null);
     }
+  });
+
+  it("attaches X-Auditra-User-Id header when userId is provided and detects local vs remote API URLs", async () => {
+    const seenHeaders: Array<Record<string, string>> = [];
+    globalThis.fetch = async (_input, init) => {
+      seenHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      return createJsonResponse(
+        {
+          finding_id: "fnd_1",
+          audit_id: BATCH_1_AUDIT_ID,
+          rule_id: BATCH_1_RULE_ID,
+          evidence_id: "ev_1",
+          processing_status: "pending",
+          proposed_outcome: null,
+          observation: "Evidence accepted; analysis is pending.",
+          advisory_only: true,
+        },
+        200,
+      );
+    };
+
+    const res = await getFinding({
+      auditId: BATCH_1_AUDIT_ID,
+      ruleId: BATCH_1_RULE_ID,
+      userId: BATCH_1_DEV_AUDITOR_USER_ID,
+    });
+    assert.equal(res.kind, "ok");
+    assert.equal(seenHeaders[0]["X-Auditra-User-Id"], BATCH_1_DEV_AUDITOR_USER_ID);
+    assert.equal(BATCH_1_DEV_DEALER_USER_ID, "usr_dealer_s17");
+
+    assert.equal(isLocalApiBaseUrl("http://localhost:8000"), true);
+    assert.equal(isLocalApiBaseUrl("http://127.0.0.1:8000"), true);
+    assert.equal(isLocalApiBaseUrl("https://auditra-ai-api.onrender.com"), false);
   });
 });

@@ -1,8 +1,8 @@
 # Batch 1 Integration Contract
 
-**Status:** Planned API agreement for Batch 1 (`rule_counter_unobstructed` photo-to-finding flow).
+**Status:** Implemented Batch 1 API agreement for the `rule_counter_unobstructed` photo-to-finding flow.
 
-> **Foundation boundary:** None of the `/api/v1/...` routes below exist in the foundation build yet. Today's running backend exposes only `GET /health/live` and `GET /health/ready`. The JSON files in [`examples/`](examples/) are development fixtures for parallel work—keep them out of the live UI and production request paths.
+> **Development fixture boundary:** The JSON files in [`examples/`](examples/) are development fixtures and contract test inputs—keep them out of the live UI and production request paths. Live API routes resolve persisted PostgreSQL records and private filesystem evidence.
 
 ## Canonical Pilot Identifiers
 
@@ -15,7 +15,7 @@ All Batch 1 examples use one fictional electronics retailer and one stable rule 
 - **Rule ID:** `rule_counter_unobstructed` ("Counter Unobstructed")
 - **Required view:** Full checkout counter and unobstructed customer approach captured in one frame.
 
-## Proposed Batch 1 Routes (Planned)
+## Implemented Batch 1 Routes
 
 | Method & Path | Purpose | Request / Upload Format | Response Example |
 |---|---|---|---|

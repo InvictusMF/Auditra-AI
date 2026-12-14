@@ -2,6 +2,8 @@ export const BATCH_1_AUDIT_ID = "aud_2026_12_voltra_s17" as const;
 export const BATCH_1_OUTLET_ID = "outlet_voltra_s17" as const;
 export const BATCH_1_OUTLET_NAME = "Voltra Electronics - Sector 17 Flagship" as const;
 export const BATCH_1_RULE_ID = "rule_counter_unobstructed" as const;
+export const BATCH_1_DEV_DEALER_USER_ID = "usr_dealer_s17" as const;
+export const BATCH_1_DEV_AUDITOR_USER_ID = "usr_auditor_01" as const;
 export const BATCH_1_REQUIRED_PHOTO_INSTRUCTION =
   "Photograph the full checkout counter and customer approach in one frame." as const;
 

@@ -1,25 +1,27 @@
 # Auditra AI Architecture
 
-## Current Scope (Foundation)
+## Current Scope (Batch 1 — First Photo-to-Finding Audit)
 
-The foundation establishes clean boundaries across three layers so Batch 1 work can proceed in parallel without coupling:
+Batch 1 implements the end-to-end photo-to-finding workflow for `rule_counter_unobstructed` while maintaining strict boundaries across the web UI, deterministic Python API/database layer, and isolated Vision AI module:
 
 ```text
-+-----------------------+       HTTP (JSON)        +------------------------+
-|  apps/web             |  GET /health/live        |  backend/              |
-|  Next.js App Router   | -----------------------> |  FastAPI (auditra)     |
-|  Runtime status UI    |  GET /health/ready       |  Liveness & Readiness  |
-+-----------------------+                          +-----------+------------+
-                                                               |
-                                                               | SQLAlchemy 2 + psycopg
-                                                               v
-                                                   +------------------------+
-                                                   |  PostgreSQL            |
-                                                   |  (Docker Compose or    |
-                                                   |   native local service)|
-                                                   +------------------------+
++-----------------------+       HTTP (JSON + Blob)   +------------------------------+
+|  apps/web             |  /health/live, /ready      |  backend/                    |
+|  Next.js App Router   | -------------------------> |  FastAPI (auditra)           |
+|  /, /status           |  /api/v1/audits/...        |  AuthZ, Validation, Storage  |
+|  /dealer, /auditor    |  /api/v1/evidence/...      |  AnalysisDispatcher (workers)|
++-----------------------+                            +--------------+---------------+
+                                                                    |
+                                    +-------------------------------+-------------------------------+
+                                    |                               |                               |
+                                    v                               v                               v
+                        +-----------------------+      +-------------------------+     +-------------------------+
+                        | PostgreSQL (auditra)  |      | Private File Storage    |     | auditra.vision          |
+                        | 8 Batch 1 tables      |      | backend/storage/evidence|     | GeminiVisionAnalyzer    |
+                        | SKIP LOCKED & leases  |      | (never public static)   |     | google-genai SDK        |
+                        +-----------------------+      +-------------------------+     +-------------------------+
 
-Isolated module (no runtime FastAPI, DB, or AI SDK imports in foundation):
+Isolated vision contract (zero FastAPI, DB, or AI SDK imports):
   backend/src/auditra/vision/contracts.py  <-- validated against -->  contracts/batch-1/examples/
 ```
 
@@ -27,30 +29,26 @@ Isolated module (no runtime FastAPI, DB, or AI SDK imports in foundation):
 
 1. **Web App (`apps/web/`)**
    - Next.js App Router + TypeScript + Tailwind CSS v4.
-   - `src/app/page.tsx` renders static foundation context as a Server Component so `next build` succeeds when the backend is offline.
-   - `src/components/ApiStatusPanel.tsx` runs client-side bounded checks (`AbortController`, 4000 ms timeout) against `GET /health/live` and `GET /health/ready` via `src/lib/api.ts`.
+   - `src/app/page.tsx` and `src/app/status/page.tsx` render static page shells and `ApiStatusPanel` for client-side health checks (`4000 ms` local timeout; `6000 ms` initial + single `35000 ms` bounded wake-up retry on remote URLs).
+   - `src/app/dealer/page.tsx` (`DealerSubmissionClient`) loads assigned audit `aud_2026_12_voltra_s17`, validates/previews JPEG/PNG/WebP images, uploads binary `file` via `multipart/form-data`, and preserves files on failure.
+   - `src/app/auditor/page.tsx` (`AuditorReviewClient` + `useAuditReview`) initializes from backend `latest_evidence_id`, fetches private evidence blobs into lifecycle-managed object URLs, displays all five `ProcessingStatus` states and four `ProposedOutcome` values as advisory AI output, and discards out-of-order stale responses.
+   - `src/lib/api.ts` sends `X-Auditra-User-Id` (`usr_dealer_s17` / `usr_auditor_01`) for local development mode.
 
-2. **Backend API & Migrations (`backend/`)**
-   - Python 3.12+, FastAPI, Pydantic Settings, SQLAlchemy 2, Alembic, and `psycopg[binary]`.
-   - `auditra.config.Settings` loads deterministic environment configuration from `backend/.env` and process environment variables.
-   - `auditra.api.health` exposes:
-     - `GET /health/live`: process liveness check independent of PostgreSQL.
-     - `GET /health/ready`: bounded `SELECT 1` connectivity check returning HTTP 200 when connected or HTTP 503 with a sanitized error payload when unavailable.
-   - `migrations/env.py` shares `get_settings().database_url` and `auditra.db.Base.metadata` with the API.
+2. **Backend API, Persistence, and Storage (`backend/`)**
+   - Python 3.12+, FastAPI, Pydantic Settings, SQLAlchemy 2, Alembic, Pillow, and `psycopg[binary]`.
+   - `auditra.config.Settings` loads from process environment (`AUDITRA_` prefix) and `backend/.env`, normalizing `postgres://` / `postgresql://` URLs to `postgresql+psycopg://` and supporting JSON or comma-separated `AUDITRA_CORS_ORIGINS`.
+   - `auditra.api.health`: `GET /health/live` and `GET /health/ready` (bounded `SELECT 1`).
+   - `auditra.api.audits` & `auditra.api.evidence`: `GET /api/v1/audits/{audit_id}`, `POST /api/v1/audits/{audit_id}/rules/{rule_id}/evidence`, `GET /api/v1/evidence/{evidence_id}/file`, and `GET /api/v1/audits/{audit_id}/rules/{rule_id}/finding`.
+   - `auditra.services.authorization`: Enforces `X-Auditra-User-Id` strictly on local requests when `AUDITRA_ENVIRONMENT=development` (failing closed outside development) and resolves outlet/audit membership in PostgreSQL.
+   - `auditra.services.storage` & `image_validation`: Streaming upload body limits (`UploadBodyLimitMiddleware`), Pillow verification (`verify()` + `load()`), SHA-256 hashing, and atomic private disk writes under `backend/storage/evidence`.
+   - `auditra.services.analysis`: `AnalysisDispatcher` claims `pending` or expired-lease `processing` rows via PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` with `claim_token` fencing and updates only the specific `analysis_findings` row without mutating `latest_evidence_id`.
 
-3. **Vision Contract (`backend/src/auditra/vision/contracts.py`)**
-   - Defines `AnalysisRequest`, `ProposedFinding`, `ProcessingStatus`, `ProposedOutcome`, and the `VisionAnalyzer` protocol using only Python standard library typing/enums and Pydantic.
-   - Deliberately imports no FastAPI, SQLAlchemy, storage, or Gemini SDK modules.
+3. **Vision Analysis (`backend/src/auditra/vision/`)**
+   - `contracts.py`: Defines `AnalysisRequest`, `ProposedFinding`, `ProcessingStatus`, `ProposedOutcome`, and `VisionAnalyzer` with zero FastAPI, SQLAlchemy, storage, or AI SDK imports.
+   - `gemini.py`: Implements `GeminiVisionAnalyzer` using `google-genai` Interactions API (`client.interactions.create`), enforces `advisory_only=True` and 500-char observation limits, and classifies `_interactions_errors`, network/timeout, and malformed payloads cleanly into `provider_unavailable` vs `failed`.
+   - `cli.py` & `evaluate.py`: Standalone single-image CLI and four-photo batch evaluation runner.
 
-## Planned Components (Batch 1 Onward)
+## Planned Roadmap (Batches 2 & 3)
 
-The following components are **planned**, not implemented in the foundation:
-
-- **Batch 1 (`rule_counter_unobstructed`):**
-  - SQLAlchemy models and Alembic migrations for companies, outlets, audits, checklist rules, evidence metadata, and findings.
-  - Private evidence image upload/retrieval endpoints (`POST /api/v1/audits/{audit_id}/rules/{rule_id}/evidence`, `GET /api/v1/evidence/{evidence_id}/file`).
-  - Gemini vision adapter implementing `VisionAnalyzer` inside `backend/src/auditra/vision/`.
-  - Dealer upload and auditor review views in `apps/web/`.
-- **Later Batches (Planned):**
-  - Full six-rule pilot checklist (storefront signage, campaign poster, TV display presence, price labels, unobstructed counter, fixture condition).
-  - Deterministic Python scoring engine, retake/corrective task workflows, and dashboard/PDF audit history preservation.
+- **Batch 2 (Planned):** Authentication, role permissions, six-rule auditing, audit assignments, human review decisions, and deterministic baseline Python scoring.
+- **Batch 3 (Planned):** Corrective action automation, evidence re-verification, analytics, PDF reporting, and release verification.

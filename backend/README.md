@@ -35,6 +35,18 @@ No Gemini API key is required to start the backend, upload evidence, or run the 
 uv run uvicorn auditra.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
+## Production Deployment (Render)
+
+When deploying `backend/` without dev dependencies:
+
+- **Root Directory:** `backend`
+- **Build Command:** `pip install uv && uv sync --locked --no-dev --python 3.12`
+- **Start Command:** `uv run --no-sync alembic upgrade head && uv run --no-sync python -m auditra.seed && uv run --no-sync uvicorn auditra.main:app --host 0.0.0.0 --port $PORT`
+- **Health Check Path:** `/health/live`
+- **Required Env Vars:** `AUDITRA_ENVIRONMENT=production`, `AUDITRA_DATABASE_URL`, `AUDITRA_CORS_ORIGINS`, `AUDITRA_GEMINI_API_KEY`, `AUDITRA_GEMINI_MODEL`, and `AUDITRA_EVIDENCE_STORAGE_DIR` (pointing to a mounted Persistent Disk if uploaded photos must survive restarts).
+
+Runtime dependencies imported by `auditra` (including `httpx`, `httpx2`, and `starlette`) are declared in `[project] dependencies` in [`pyproject.toml`](pyproject.toml) so `uv sync --locked --no-dev` installs everything needed for `from auditra.main import app`.
+
 ## Implemented Health Endpoints
 
 | Method & Path | Purpose | Status Codes | Example Response |
@@ -86,7 +98,7 @@ X-Auditra-User-Id: usr_auditor_01   # Assigned auditor (read audit, read evidenc
 - Outside `development` (`test` or `production`), `X-Auditra-User-Id` is rejected fail-closed with HTTP `401`.
 - Health endpoints (`/health/live`, `/health/ready`) remain open without identity headers.
 - Client-supplied role headers are never trusted; permissions are resolved from PostgreSQL outlet/audit assignments.
-- **Frontend coordination note (Faaiz):** [`apps/web/src/lib/api.ts`](../apps/web/src/lib/api.ts) currently sends requests without `X-Auditra-User-Id` and must attach the development identity header when calling `/api/v1/...` in development. Because plain `<img>` elements cannot attach custom headers, the frontend retrieves private evidence via authenticated `fetch` and renders the returned `Blob` through an object URL.
+- **Frontend integration (`apps/web/`):** [`apps/web/src/lib/api.ts`](../apps/web/src/lib/api.ts) attaches `X-Auditra-User-Id` (`usr_dealer_s17` on `/dealer`, `usr_auditor_01` on `/auditor`) when calling `/api/v1/...` in local development. Because plain `<img>` elements cannot attach custom headers, the frontend retrieves private evidence via authenticated `fetch` and renders the returned `Blob` through an object URL.
 
 ## Batch 1 API Endpoints & Error Conventions
 
@@ -103,7 +115,7 @@ All business routes are mounted under `/api/v1`:
 - `400`: Empty, corrupt, or truncated image payload.
 - `401`: Missing or invalid identity, or `X-Auditra-User-Id` used outside `development`.
 - `403`: Caller lacks authorization for the audit/outlet or auditor attempted dealer upload.
-- `404`: Unknown audit/rule/evidence, or `GET .../finding` before any evidence has been uploaded (`"No evidence has been uploaded for this audit rule yet."` — proposed convention requiring confirmation with Faaiz; matches `apps/web/src/lib/review-state.ts`).
+- `404`: Unknown audit/rule/evidence, or `GET .../finding` before any evidence has been uploaded (`"No evidence has been uploaded for this audit rule yet."`, matched by `apps/web/src/lib/review-state.ts`).
 - `413`: Upload exceeds `AUDITRA_MAX_UPLOAD_BYTES` or `AUDITRA_MAX_IMAGE_PIXELS`.
 - `415`: Unsupported format, animated/multi-frame image, or MIME-type mismatch.
 - `422`: Missing or malformed multipart form request.
@@ -211,7 +223,7 @@ uv run pytest -v -p no:cacheprovider --basetemp="<writable-disposable-temp-dir>"
 > - PostgreSQL and private filesystem writes do not share a distributed atomic transaction; confirmed DB rollback deletes the new file, while transport ambiguity during `COMMIT` preserves it.
 > - `compose.yaml` binds PostgreSQL port `5432` on all interfaces by default; restrict to `127.0.0.1` in local-only setups when coordinated.
 > - `X-Auditra-User-Id` is a development-only identity simulation restricted to local `development` mode and is not production authentication.
-> - Live Gemini inference requires `AUDITRA_GEMINI_API_KEY` in `backend/.env`. At default `AUDITRA_GEMINI_TIMEOUT_SECONDS=30` on `gemini-4-hydrogen`, calls exceeding 30s raise `google.genai._interactions_errors.APITimeoutError`, which `GeminiVisionAnalyzer._classify_exception` currently maps to `failed` rather than `provider_unavailable` (tracked for coordination with Veer).
+> - Live Gemini inference requires `AUDITRA_GEMINI_API_KEY` in `backend/.env`. When `AUDITRA_GEMINI_MODEL=gemini-4-hydrogen` experiences high-demand spikes exceeding `AUDITRA_GEMINI_TIMEOUT_SECONDS=30`, `google.genai._interactions_errors.APITimeoutError` or `InternalServerError` (`503`) is classified cleanly as `provider_unavailable` (`proposed_outcome: null`) with evidence preserved. Alternative compatible models (such as `gemini-3.5-flash-lite`) can be selected via `AUDITRA_GEMINI_MODEL`.
 
 The vision contract in [`src/auditra/vision/contracts.py`](src/auditra/vision/contracts.py) can also be imported directly without initializing FastAPI, SQLAlchemy, or any AI SDK:
 

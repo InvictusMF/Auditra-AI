@@ -38,6 +38,7 @@ export type EndpointCheckResult<T> =
   | {
       kind: "network_error";
       message: string;
+      timedOut?: boolean;
       checkedAt: string;
     };
 
@@ -67,10 +68,12 @@ export type ApiResult<T> =
 export interface RequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  userId?: string;
 }
 
 const DEFAULT_API_BASE_URL = "http://localhost:8000";
 const DEFAULT_TIMEOUT_MS = 4000;
+const API_REQUEST_TIMEOUT_MS = 10000;
 const UPLOAD_TIMEOUT_MS = 30000;
 const EVIDENCE_FILE_TIMEOUT_MS = 15000;
 const MAX_SAFE_DETAIL_LENGTH = 240;
@@ -79,6 +82,30 @@ export function getApiBaseUrl(): string {
   const configured = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
   const base = configured && configured.length > 0 ? configured : DEFAULT_API_BASE_URL;
   return base.replace(/\/+$/, "");
+}
+
+export function isLocalApiBaseUrl(baseUrl: string = getApiBaseUrl()): boolean {
+  try {
+    const parsed = new URL(baseUrl);
+    return (
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "::1" ||
+      parsed.hostname === "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function buildDevAuthHeaders(userId?: string): Record<string, string> {
+  const trimmed = userId?.trim();
+  if (!trimmed) {
+    return {};
+  }
+  return {
+    "X-Auditra-User-Id": trimmed,
+  };
 }
 
 function buildApiUrl(path: string): string {
@@ -250,8 +277,12 @@ async function fetchJsonWithTimeout<T>(
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<EndpointCheckResult<T>> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const url = `${getApiBaseUrl()}${path}`;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const url = buildApiUrl(path);
   const checkedAt = new Date().toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
@@ -268,35 +299,22 @@ async function fetchJsonWithTimeout<T>(
       signal: controller.signal,
     });
 
-    let parsedBody: unknown = null;
-    try {
-      parsedBody = await response.json();
-    } catch {
-      parsedBody = null;
-    }
+    const parsed = await safeParseJsonBody(response);
 
     if (response.ok) {
       return {
         kind: "ok",
         httpStatus: response.status,
-        payload: parsedBody as T,
+        payload: parsed.body as T,
         checkedAt,
       };
     }
-
-    const detail =
-      typeof parsedBody === "object" &&
-      parsedBody !== null &&
-      "detail" in parsedBody &&
-      typeof (parsedBody as { detail: unknown }).detail === "string"
-        ? (parsedBody as { detail: string }).detail
-        : null;
 
     return {
       kind: "http_error",
       httpStatus: response.status,
       message: `API responded with HTTP ${response.status}.`,
-      detail,
+      detail: extractSafeErrorDetail(parsed.body),
       checkedAt,
     };
   } catch (error) {
@@ -304,12 +322,14 @@ async function fetchJsonWithTimeout<T>(
       return {
         kind: "network_error",
         message: `Request timed out after ${timeoutMs} ms.`,
+        timedOut: timedOut || true,
         checkedAt,
       };
     }
     return {
       kind: "network_error",
       message: "Unable to reach the API server.",
+      timedOut: false,
       checkedAt,
     };
   } finally {
@@ -333,7 +353,7 @@ export async function getAudit(
   auditId: string,
   options: RequestOptions = {},
 ): Promise<ApiResult<AssignedAudit>> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? API_REQUEST_TIMEOUT_MS;
   const linked = createLinkedAbortController(options.signal, timeoutMs);
 
   try {
@@ -342,6 +362,7 @@ export async function getAudit(
       cache: "no-store",
       headers: {
         Accept: "application/json",
+        ...buildDevAuthHeaders(options.userId),
       },
       signal: linked.signal,
     });
@@ -403,6 +424,7 @@ export async function uploadEvidence(params: {
   auditId: string;
   ruleId: string;
   file: File;
+  userId?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<ApiResult<UploadedEvidence>> {
@@ -421,6 +443,7 @@ export async function uploadEvidence(params: {
         cache: "no-store",
         headers: {
           Accept: "application/json",
+          ...buildDevAuthHeaders(params.userId),
         },
         body: formData,
         signal: linked.signal,
@@ -508,6 +531,7 @@ export async function uploadEvidence(params: {
 export async function getEvidenceFile(params: {
   evidenceId: string;
   privateUrl?: string | null;
+  userId?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<
@@ -541,6 +565,7 @@ export async function getEvidenceFile(params: {
       cache: "no-store",
       headers: {
         Accept: "image/jpeg,image/png,image/webp,image/*",
+        ...buildDevAuthHeaders(params.userId),
       },
       signal: linked.signal,
     });
@@ -606,10 +631,11 @@ export async function getEvidenceFile(params: {
 export async function getFinding(params: {
   auditId: string;
   ruleId: string;
+  userId?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<ApiResult<ProposedFinding>> {
-  const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = params.timeoutMs ?? API_REQUEST_TIMEOUT_MS;
   const linked = createLinkedAbortController(params.signal, timeoutMs);
 
   try {
@@ -620,6 +646,7 @@ export async function getFinding(params: {
         cache: "no-store",
         headers: {
           Accept: "application/json",
+          ...buildDevAuthHeaders(params.userId),
         },
         signal: linked.signal,
       },

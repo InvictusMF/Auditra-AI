@@ -43,6 +43,28 @@ class Settings(BaseSettings):
     gemini_model: str = Field(default="gemini-4-hydrogen", min_length=1)
     gemini_timeout_seconds: int = Field(default=30, ge=1, le=120)
 
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_postgres_driver(cls, value: object) -> object:
+        if isinstance(value, str):
+            trimmed = value.strip()
+            if trimmed.startswith("postgres://"):
+                return "postgresql+psycopg://" + trimmed[len("postgres://") :]
+            if trimmed.startswith("postgresql://"):
+                return "postgresql+psycopg://" + trimmed[len("postgresql://") :]
+        return value
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            if not stripped.startswith("["):
+                return [item.strip() for item in stripped.split(",") if item.strip()]
+        return value
+
     @field_validator("gemini_api_key", mode="before")
     @classmethod
     def _empty_key_to_none(cls, value: object) -> object:

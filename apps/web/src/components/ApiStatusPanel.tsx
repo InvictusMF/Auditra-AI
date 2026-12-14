@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowsClockwise,
   CheckCircle,
@@ -14,22 +14,28 @@ import {
   fetchApiLiveness,
   fetchApiReadiness,
   getApiBaseUrl,
+  isLocalApiBaseUrl,
 } from "@/lib/api";
 
 interface CheckSnapshot {
   isChecking: boolean;
+  isWakingUp: boolean;
   liveness: EndpointCheckResult<LivenessPayload> | null;
   readiness: EndpointCheckResult<ReadinessPayload> | null;
 }
+
+const LOCAL_HEALTH_TIMEOUT_MS = 4000;
+const REMOTE_INITIAL_TIMEOUT_MS = 6000;
+const REMOTE_WAKEUP_TIMEOUT_MS = 35000;
 
 function StatusBadge({
   tone,
   label,
 }: {
-  tone: "checking" | "ok" | "unavailable";
+  tone: "checking" | "waking" | "ok" | "unavailable";
   label: string;
 }) {
-  if (tone === "checking") {
+  if (tone === "checking" || tone === "waking") {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
         <Clock size={14} weight="bold" aria-hidden="true" />
@@ -57,61 +63,130 @@ function StatusBadge({
 
 export function ApiStatusPanel() {
   const apiBaseUrl = getApiBaseUrl();
+  const isLocalTarget = isLocalApiBaseUrl(apiBaseUrl);
+  const checkGenerationRef = useRef(0);
+  const isMountedRef = useRef(true);
+
   const [snapshot, setSnapshot] = useState<CheckSnapshot>({
     isChecking: true,
+    isWakingUp: false,
     liveness: null,
     readiness: null,
   });
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const runChecks = useCallback(async () => {
+    const generation = ++checkGenerationRef.current;
     setSnapshot((prev) => ({
       ...prev,
       isChecking: true,
+      isWakingUp: false,
     }));
 
-    const [liveness, readiness] = await Promise.all([
-      fetchApiLiveness(4000),
-      fetchApiReadiness(4000),
+    const initialTimeoutMs = isLocalTarget
+      ? LOCAL_HEALTH_TIMEOUT_MS
+      : REMOTE_INITIAL_TIMEOUT_MS;
+
+    const [initialLiveness, initialReadiness] = await Promise.all([
+      fetchApiLiveness(initialTimeoutMs),
+      fetchApiReadiness(initialTimeoutMs),
     ]);
+
+    if (!isMountedRef.current || generation !== checkGenerationRef.current) {
+      return;
+    }
+
+    // Remote deployments (such as Render free instances) can cold-start after inactivity.
+    // Perform at most one bounded wake-up retry when a remote health check times out.
+    const shouldAttemptBoundedWakeup =
+      !isLocalTarget &&
+      initialLiveness.kind === "network_error" &&
+      initialLiveness.timedOut === true;
+
+    if (!shouldAttemptBoundedWakeup) {
+      setSnapshot({
+        isChecking: false,
+        isWakingUp: false,
+        liveness: initialLiveness,
+        readiness: initialReadiness,
+      });
+      return;
+    }
+
+    setSnapshot({
+      isChecking: true,
+      isWakingUp: true,
+      liveness: initialLiveness,
+      readiness: initialReadiness,
+    });
+
+    const wokenLiveness = await fetchApiLiveness(REMOTE_WAKEUP_TIMEOUT_MS);
+    if (!isMountedRef.current || generation !== checkGenerationRef.current) {
+      return;
+    }
+
+    const wokenReadiness =
+      wokenLiveness.kind === "ok"
+        ? await fetchApiReadiness(10000)
+        : initialReadiness;
+
+    if (!isMountedRef.current || generation !== checkGenerationRef.current) {
+      return;
+    }
 
     setSnapshot({
       isChecking: false,
-      liveness,
-      readiness,
+      isWakingUp: false,
+      liveness: wokenLiveness,
+      readiness: wokenReadiness,
     });
-  }, []);
+  }, [isLocalTarget]);
 
   useEffect(() => {
     void runChecks();
   }, [runChecks]);
 
-  const livenessTone: "checking" | "ok" | "unavailable" =
-    snapshot.isChecking && snapshot.liveness === null
-      ? "checking"
-      : snapshot.liveness?.kind === "ok"
-        ? "ok"
-        : "unavailable";
+  const livenessTone: "checking" | "waking" | "ok" | "unavailable" =
+    snapshot.isWakingUp
+      ? "waking"
+      : snapshot.isChecking && snapshot.liveness === null
+        ? "checking"
+        : snapshot.liveness?.kind === "ok"
+          ? "ok"
+          : "unavailable";
 
   const livenessLabel =
-    livenessTone === "checking"
-      ? "Checking"
-      : livenessTone === "ok"
-        ? "Reachable"
-        : "Unavailable";
+    livenessTone === "waking"
+      ? "Waking up"
+      : livenessTone === "checking"
+        ? "Checking"
+        : livenessTone === "ok"
+          ? "Reachable"
+          : "Unavailable";
 
-  const readinessTone: "checking" | "ok" | "unavailable" =
-    snapshot.isChecking && snapshot.readiness === null
-      ? "checking"
-      : snapshot.readiness?.kind === "ok"
-        ? "ok"
-        : "unavailable";
+  const readinessTone: "checking" | "waking" | "ok" | "unavailable" =
+    snapshot.isWakingUp
+      ? "waking"
+      : snapshot.isChecking && snapshot.readiness === null
+        ? "checking"
+        : snapshot.readiness?.kind === "ok"
+          ? "ok"
+          : "unavailable";
 
   const readinessLabel =
-    readinessTone === "checking"
-      ? "Checking"
-      : readinessTone === "ok"
-        ? "Ready"
-        : "Unavailable";
+    readinessTone === "waking"
+      ? "Waiting"
+      : readinessTone === "checking"
+        ? "Checking"
+        : readinessTone === "ok"
+          ? "Ready"
+          : "Unavailable";
 
   return (
     <section
@@ -146,7 +221,13 @@ export function ApiStatusPanel() {
             aria-hidden="true"
             className={snapshot.isChecking ? "animate-spin" : ""}
           />
-          <span>{snapshot.isChecking ? "Checking..." : "Recheck status"}</span>
+          <span>
+            {snapshot.isWakingUp
+              ? "Waking backend..."
+              : snapshot.isChecking
+                ? "Checking..."
+                : "Recheck status"}
+          </span>
         </button>
       </div>
 
@@ -164,20 +245,32 @@ export function ApiStatusPanel() {
             <p className="text-sm text-slate-600">
               Confirms the FastAPI process is reachable. Does not test PostgreSQL.
             </p>
-            {snapshot.liveness?.kind === "ok" && (
+            {snapshot.isWakingUp && (
+              <p className="text-xs font-medium text-slate-700">
+                Backend is waking from inactivity. Waiting once for startup response...
+              </p>
+            )}
+            {!snapshot.isWakingUp && snapshot.liveness?.kind === "ok" && (
               <p className="font-mono text-xs text-slate-700 tabular-nums">
                 Service {snapshot.liveness.payload.service} v
                 {snapshot.liveness.payload.version} responded HTTP{" "}
                 {snapshot.liveness.httpStatus} at {snapshot.liveness.checkedAt}
               </p>
             )}
-            {snapshot.liveness && snapshot.liveness.kind !== "ok" && (
+            {!snapshot.isWakingUp && snapshot.liveness && snapshot.liveness.kind !== "ok" && (
               <p className="text-xs font-medium text-rose-800">
-                {snapshot.liveness.message} Start the backend with{" "}
-                <code className="rounded bg-rose-50 px-1 py-0.5 font-mono text-rose-900">
-                  uv run uvicorn auditra.main:app --reload
-                </code>{" "}
-                from <code className="font-mono">backend/</code>.
+                {snapshot.liveness.message}{" "}
+                {isLocalTarget ? (
+                  <>
+                    Start the backend with{" "}
+                    <code className="rounded bg-rose-50 px-1 py-0.5 font-mono text-rose-900">
+                      uv run uvicorn auditra.main:app --reload
+                    </code>{" "}
+                    from <code className="font-mono">backend/</code>.
+                  </>
+                ) : (
+                  "The hosted API did not respond in time or rejected the request. Click Recheck status to retry."
+                )}
               </p>
             )}
           </div>
@@ -199,21 +292,26 @@ export function ApiStatusPanel() {
             <p className="text-sm text-slate-600">
               Runs a bounded PostgreSQL query check through the API.
             </p>
-            {snapshot.readiness?.kind === "ok" && (
+            {snapshot.isWakingUp && (
+              <p className="text-xs font-medium text-slate-700">
+                Waiting for API startup before rechecking PostgreSQL readiness...
+              </p>
+            )}
+            {!snapshot.isWakingUp && snapshot.readiness?.kind === "ok" && (
               <p className="font-mono text-xs text-slate-700 tabular-nums">
                 PostgreSQL {snapshot.readiness.payload.database} (HTTP{" "}
                 {snapshot.readiness.httpStatus}) at{" "}
                 {snapshot.readiness.checkedAt}
               </p>
             )}
-            {snapshot.readiness?.kind === "http_error" && (
+            {!snapshot.isWakingUp && snapshot.readiness?.kind === "http_error" && (
               <p className="text-xs font-medium text-rose-800">
                 {snapshot.readiness.message}{" "}
                 {snapshot.readiness.detail ??
                   "Ensure PostgreSQL is running and backend/.env matches it."}
               </p>
             )}
-            {snapshot.readiness?.kind === "network_error" && (
+            {!snapshot.isWakingUp && snapshot.readiness?.kind === "network_error" && (
               <p className="text-xs font-medium text-rose-800">
                 {snapshot.readiness.message} Readiness cannot be verified while
                 the API is unreachable.

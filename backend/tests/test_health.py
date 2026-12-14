@@ -64,3 +64,39 @@ def test_health_ready_returns_200_when_database_check_passes() -> None:
         "database": "connected",
         "detail": None,
     }
+
+
+def test_settings_normalizes_postgres_url_and_comma_separated_cors_origins() -> None:
+    cfg_pg = Settings(
+        environment="production",
+        database_url="postgres://user:pass@db.example.com:5432/auditra_prod",
+        cors_origins="https://auditra-ai-tawny.vercel.app, http://localhost:3000",  # type: ignore[arg-type]
+    )
+    assert cfg_pg.database_url == "postgresql+psycopg://user:pass@db.example.com:5432/auditra_prod"
+    assert cfg_pg.cors_origins == [
+        "https://auditra-ai-tawny.vercel.app",
+        "http://localhost:3000",
+    ]
+
+    cfg_postgresql = Settings(
+        environment="production",
+        database_url="postgresql://user:pass@db.example.com:5432/auditra_prod",
+    )
+    assert (
+        cfg_postgresql.database_url
+        == "postgresql+psycopg://user:pass@db.example.com:5432/auditra_prod"
+    )
+
+
+def test_health_live_uses_app_state_settings_override() -> None:
+    custom = Settings(
+        environment="test",
+        app_version="0.9.9",
+        database_url="postgresql+psycopg://auditra:secret_pw@127.0.0.1:1/nonexistent_db",
+    )
+    app = create_app(custom)
+    client = TestClient(app)
+
+    response = client.get("/health/live")
+    assert response.status_code == 200
+    assert response.json()["version"] == "0.9.9"

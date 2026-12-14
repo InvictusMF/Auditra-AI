@@ -61,18 +61,20 @@ dependencies = [
     { name = "alembic" },
     { name = "fastapi" },
     { name = "google-genai" },
+    { name = "httpx" },
+    { name = "httpx2" },
     { name = "pillow" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "python-multipart" },
     { name = "sqlalchemy" },
+    { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "pytest" },
 ]
 
@@ -81,20 +83,20 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.14,<2.0" },
     { name = "fastapi", specifier = ">=0.115,<1.0" },
     { name = "google-genai", specifier = ">=3.8.0" },
+    { name = "httpx", specifier = ">=0.27,<1.0" },
+    { name = "httpx2", specifier = ">=2.0.0,<3.0.0" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4.0" },
     { name = "pydantic", specifier = ">=2.9,<3.0" },
     { name = "pydantic-settings", specifier = ">=2.6,<3.0" },
     { name = "python-multipart", specifier = ">=0.0.34" },
     { name = "sqlalchemy", specifier = ">=2.0.35,<3.0" },
+    { name = "starlette", specifier = ">=0.40,<2.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32,<1.0" },
 ]
 
 [package.metadata.requires-dev]
-dev = [
-    { name = "httpx", specifier = ">=0.27,<1.0" },
-    { name = "pytest", specifier = ">=8.3,<10.0" },
-]
+dev = [{ name = "pytest", specifier = ">=8.3,<10.0" }]
 
 [[package]]
 name = "certifi"

@@ -17,10 +17,10 @@ Environment files are intentionally separated by runtime process (see [`.env.exa
 | File | Read by | Required variables |
 |---|---|---|
 | `.env` (repository root) | Docker Compose (`compose.yaml`) | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` |
-| `backend/.env` | FastAPI (`auditra.config`) and Alembic (`migrations/env.py`) | `AUDITRA_DATABASE_URL`, `AUDITRA_CORS_ORIGINS`, timeouts |
+| `backend/.env` | FastAPI (`auditra.config`) and Alembic (`migrations/env.py`) | `AUDITRA_DATABASE_URL`, `AUDITRA_CORS_ORIGINS`, `AUDITRA_GEMINI_API_KEY` (optional for offline startup), `AUDITRA_GEMINI_MODEL`, timeouts |
 | `apps/web/.env.local` | Next.js (`apps/web`) | `NEXT_PUBLIC_API_BASE_URL` |
 
-Process environment variables always override `.env` values. Do not commit `.env` or `.env.local`. No Gemini API key is required for the foundation build.
+Process environment variables always override `.env` values. Do not commit `.env` or `.env.local`. No Gemini API key is required to start the backend, upload evidence, or run offline tests (`provider_unavailable` is persisted cleanly when missing). Integration tests targeting PostgreSQL use `AUDITRA_TEST_DATABASE_URL` (or default to `auditra_test` derived from `AUDITRA_DATABASE_URL`), never `auditra_dev`.
 
 ## Option A: PostgreSQL via Docker Compose
 
@@ -54,18 +54,21 @@ docker compose ps
 
 If PostgreSQL is already installed as a Windows service on port `5432`, do **not** run Docker Compose on the same port (or set `POSTGRES_PORT=5433` in root `.env` and update `backend/.env` to match).
 
-1. Create an isolated development role and database using `psql` (replace `<password>` with a local development password):
+1. Create an isolated development role and databases (`auditra_dev` and `auditra_test`) using `psql` or pgAdmin (replace `<password>` with a strong local development password):
    ```sql
-   CREATE USER auditra WITH PASSWORD 'auditra_dev_password';
+   CREATE ROLE auditra WITH LOGIN CREATEDB PASSWORD '<password>';
    CREATE DATABASE auditra_dev OWNER auditra;
+   CREATE DATABASE auditra_test OWNER auditra;
    ```
-2. Set `AUDITRA_DATABASE_URL` in `backend/.env` to match your native PostgreSQL credentials, host, and port:
+2. Set `AUDITRA_DATABASE_URL` (and optionally `AUDITRA_TEST_DATABASE_URL`) in `backend/.env` to match your native PostgreSQL credentials, host, and port:
    ```ini
-   AUDITRA_DATABASE_URL=postgresql+psycopg://auditra:auditra_dev_password@localhost:5432/auditra_dev
+   AUDITRA_DATABASE_URL=postgresql+psycopg://auditra:<password>@localhost:5432/auditra_dev
+   AUDITRA_TEST_DATABASE_URL=postgresql+psycopg://auditra:<password>@localhost:5432/auditra_test
    ```
-3. Run migrations from `backend/`:
+3. Run migrations and seed the canonical Batch 1 audit from `backend/`:
    ```powershell
    uv run alembic upgrade head
+   uv run python -m auditra.seed
    ```
 
 ## Restoring Connectivity & Common Failure Symptoms
@@ -77,3 +80,7 @@ If PostgreSQL is already installed as a Windows service on port `5432`, do **not
 | `docker compose up -d` fails with port `5432` already allocated | A native PostgreSQL Windows service is already listening on port `5432` | Either use Option B (native PostgreSQL) or set `POSTGRES_PORT=5433` in `.env` and port `5433` in `backend/.env` |
 | `npm run ...` fails with `PSSecurityException` in Windows PowerShell | PowerShell execution policy blocks `npm.ps1` | Use `npm.cmd` instead of `npm` (for example `npm.cmd run dev`) |
 | `uv run alembic upgrade head` fails with `password authentication failed` | Existing volume or native PostgreSQL has different credentials than `backend/.env` | Align `AUDITRA_DATABASE_URL` in `backend/.env` with the active PostgreSQL user and password |
+| Hosted UI shows `API connectivity: Unavailable` after inactivity | Render free-tier service is cold-starting (>4s) or `AUDITRA_CORS_ORIGINS` is missing the Vercel origin | `ApiStatusPanel` performs one bounded wake-up retry for remote URLs; ensure `AUDITRA_CORS_ORIGINS` on Render includes your Vercel origin and click **Recheck status** once booted |
+| Gemini analysis persists `provider_unavailable` | `AUDITRA_GEMINI_API_KEY` is unset, or the configured Gemini model (`gemini-4-hydrogen`) hit high-demand `503`/timeout | Configure `AUDITRA_GEMINI_API_KEY` in `backend/.env` or switch `AUDITRA_GEMINI_MODEL` (e.g. `gemini-3.5-flash-lite`) when `gemini-4-hydrogen` is under load |
+| Local `/api/v1/*` requests return `401` | `AUDITRA_ENVIRONMENT` is not `development` or `X-Auditra-User-Id` header is missing | Ensure `AUDITRA_ENVIRONMENT=development` locally; the Batch 1 UI sends `usr_dealer_s17` (`/dealer`) and `usr_auditor_01` (`/auditor`) automatically |
+| Render startup fails with `ModuleNotFoundError: No module named 'httpx'` | Outdated commit where `httpx` was listed only under `[dependency-groups] dev` | Deploy from `fix/batch-1-stabilization` (or merged `main`) where `httpx`, `httpx2`, and `starlette` are in `[project] dependencies` and `uv.lock` is regenerated, and build with `uv sync --locked --no-dev --python 3.12` |

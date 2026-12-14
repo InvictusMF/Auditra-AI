@@ -26,6 +26,8 @@ def resolve_development_identity(request: Request, settings: Settings) -> str:
         )
 
     client_host = request.client.host if request.client else None
+    if client_host and client_host.startswith("::ffff:"):
+        client_host = client_host[len("::ffff:") :]
     if client_host not in _LOCAL_CLIENT_HOSTS:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

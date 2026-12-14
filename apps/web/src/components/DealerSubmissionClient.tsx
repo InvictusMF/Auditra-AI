@@ -12,6 +12,7 @@ import {
 } from "@phosphor-icons/react";
 import {
   BATCH_1_AUDIT_ID,
+  BATCH_1_DEV_DEALER_USER_ID,
   BATCH_1_OUTLET_ID,
   BATCH_1_REQUIRED_PHOTO_INSTRUCTION,
   BATCH_1_RULE_ID,
@@ -67,7 +68,9 @@ export function DealerSubmissionClient() {
     const generation = ++auditGenerationRef.current;
     setAuditState({ kind: "loading" });
 
-    const result = await getAudit(BATCH_1_AUDIT_ID);
+    const result = await getAudit(BATCH_1_AUDIT_ID, {
+      userId: BATCH_1_DEV_DEALER_USER_ID,
+    });
     if (generation !== auditGenerationRef.current) {
       return;
     }
@@ -155,6 +158,7 @@ export function DealerSubmissionClient() {
         auditId: auditState.audit.audit_id,
         ruleId: auditState.rule.rule_id,
         file: selectedFile,
+        userId: BATCH_1_DEV_DEALER_USER_ID,
       });
 
       if (result.kind === "ok") {

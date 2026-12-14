@@ -4,9 +4,9 @@ Auditra AI is a visual compliance auditing platform for dealership and retail ou
 
 ## Current Milestone
 
-- **Foundation only.** Do not add Batch 1 business routes, database tables, seed data, or Gemini SDK inference until Batch 1 issues open.
-- Live backend routes today: `GET /health/live` and `GET /health/ready` only.
-- Live frontend today: single status page in `apps/web` verifying runtime API connectivity and database readiness.
+- **Batch 1 — First photo-to-finding audit (stabilization & verification).** Batch 2 and Batch 3 features must not be added during Batch 1 stabilization.
+- Live backend routes: `GET /health/live`, `GET /health/ready`, `GET /api/v1/audits/{audit_id}`, `POST /api/v1/audits/{audit_id}/rules/{rule_id}/evidence`, `GET /api/v1/evidence/{evidence_id}/file`, and `GET /api/v1/audits/{audit_id}/rules/{rule_id}/finding`.
+- Live frontend routes in `apps/web`: `/`, `/status`, `/dealer`, and `/auditor`.
 
 ## Architecture and Authority Boundaries
 
@@ -27,16 +27,16 @@ Any change to shared routes, IDs, or payloads in `contracts/` must be coordinate
 
 ## Setup and Verification Commands (Windows PowerShell)
 
-All commands assume the stated working directory:
+All commands assume the stated working directory (use `python -m uv` if `uv` is not directly on `PATH`):
 
 - **Backend tests** (from `backend/`):
   `uv sync --dev; uv run pytest -v`
 - **Backend API server** (from `backend/`):
   `uv run uvicorn auditra.main:app --reload`
-- **Alembic migrations** (from `backend/` with PostgreSQL running):
-  `uv run alembic upgrade head`
+- **Alembic migrations & canonical seed** (from `backend/` with PostgreSQL running):
+  `uv run alembic upgrade head; uv run python -m auditra.seed`
 - **Frontend checks** (from `apps/web/` — use `npm.cmd` in PowerShell if script execution policy blocks `npm.ps1`):
-  `npm.cmd install; npm.cmd run lint; npm.cmd run typecheck; npm.cmd run build`
+  `npm.cmd install; npm.cmd test; npm.cmd run lint; npm.cmd run typecheck; npm.cmd run build`
 
 ## Shared Contract Location
 

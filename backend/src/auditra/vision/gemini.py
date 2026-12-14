@@ -8,6 +8,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from google import genai
+from google.genai import _interactions_errors as interactions_errors
 from google.genai import errors as genai_errors
 from google.genai._gaos import errors as gaos_errors
 import httpx
@@ -162,12 +163,24 @@ class GeminiVisionAnalyzer:
     def _classify_exception(
         self, request: AnalysisRequest, exc: Exception
     ) -> ProposedFinding:
+        if isinstance(exc, genai_errors.ContinuationInterruptedError):
+            if isinstance(exc.__cause__, Exception):
+                return self._classify_exception(request, exc.__cause__)
+            return self._build_finding(
+                request,
+                processing_status=ProcessingStatus.PROVIDER_UNAVAILABLE,
+                proposed_outcome=None,
+                observation="Vision provider stream was interrupted before completion; please retry.",
+                fallback_observation="Vision provider stream interrupted.",
+            )
+
         if isinstance(
             exc,
             (
                 TimeoutError,
                 httpx.TimeoutException,
                 httpx2.TimeoutException,
+                interactions_errors.APITimeoutError,
             ),
         ):
             return self._build_finding(
@@ -186,6 +199,7 @@ class GeminiVisionAnalyzer:
                 httpx.RequestError,
                 httpx2.RequestError,
                 gaos_errors.NoResponseError,
+                interactions_errors.APIConnectionError,
             ),
         ):
             return self._build_finding(
@@ -196,7 +210,13 @@ class GeminiVisionAnalyzer:
                 fallback_observation="Vision provider network error.",
             )
 
-        if isinstance(exc, gaos_errors.ResponseValidationError):
+        if isinstance(
+            exc,
+            (
+                gaos_errors.ResponseValidationError,
+                interactions_errors.APIResponseValidationError,
+            ),
+        ):
             return self._build_finding(
                 request,
                 processing_status=ProcessingStatus.FAILED,
@@ -205,7 +225,15 @@ class GeminiVisionAnalyzer:
                 fallback_observation="Malformed vision provider response.",
             )
 
-        if isinstance(exc, (genai_errors.APIError, gaos_errors.GenAiError)):
+        if isinstance(
+            exc,
+            (
+                genai_errors.APIError,
+                gaos_errors.GenAiError,
+                interactions_errors.APIError,
+                interactions_errors.GeminiNextGenAPIClientError,
+            ),
+        ):
             status_code = _extract_status_code(exc)
             if status_code == 429:
                 return self._build_finding(
@@ -357,6 +385,7 @@ class GeminiVisionAnalyzer:
                     },
                 ],
                 store=False,
+                timeout=float(self._timeout_seconds),
                 response_format={
                     "type": "text",
                     "mime_type": "application/json",
