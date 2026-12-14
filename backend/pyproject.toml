@@ -8,9 +8,11 @@ dependencies = [
     "alembic>=1.14,<2.0",
     "fastapi>=0.115,<1.0",
     "google-genai>=3.8.0",
+    "pillow>=13.0.0",
     "psycopg[binary]>=3.2,<4.0",
     "pydantic>=2.9,<3.0",
     "pydantic-settings>=2.6,<3.0",
+    "python-multipart>=0.0.34",
     "sqlalchemy>=2.0.35,<3.0",
     "uvicorn[standard]>=0.32,<1.0",
 ]

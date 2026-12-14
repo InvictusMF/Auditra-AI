@@ -5,6 +5,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine, pool
 
+import auditra.models  # noqa: F401
 from auditra.config import get_settings
 from auditra.db import Base
 

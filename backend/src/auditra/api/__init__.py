@@ -1,1 +1,1 @@
-"""HTTP API routers for Auditra AI."""
+"""FastAPI router package for Auditra AI."""

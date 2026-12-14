@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     )
     db_connect_timeout_seconds: int = Field(default=3, ge=1, le=30)
     db_check_timeout_ms: int = Field(default=2000, ge=250, le=10000)
+    evidence_storage_dir: Path = Field(default=Path("storage/evidence"))
+    max_upload_bytes: int = Field(default=10_485_760, ge=1, le=104_857_600)
+    max_image_pixels: int = Field(default=25_000_000, ge=1)
+    analysis_auto_dispatch: bool = True
+    analysis_worker_count: int = Field(default=2, ge=1, le=8)
+    analysis_poll_interval_seconds: float = Field(default=0.5, ge=0.05, le=60.0)
+    analysis_lease_seconds: int = Field(default=120, ge=5, le=3600)
     gemini_api_key: str | None = Field(default=None, repr=False)
     gemini_model: str = Field(default="gemini-4-hydrogen", min_length=1)
     gemini_timeout_seconds: int = Field(default=30, ge=1, le=120)
@@ -42,6 +49,12 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    def resolve_evidence_storage_dir(self) -> Path:
+        """Resolve the private evidence storage directory deterministically."""
+        if self.evidence_storage_dir.is_absolute():
+            return self.evidence_storage_dir.resolve()
+        return (BACKEND_DIR / self.evidence_storage_dir).resolve()
 
 
 @lru_cache(maxsize=1)

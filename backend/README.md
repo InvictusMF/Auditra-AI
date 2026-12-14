@@ -27,7 +27,7 @@ Create `backend/.env` safely without overwriting an existing file:
 if (-not (Test-Path .env)) { Copy-Item ..\.env.example .env }
 ```
 
-No Gemini API key is needed to start the backend or run tests in the foundation milestone.
+No Gemini API key is required to start the backend, upload evidence, or run the offline test suite (without a key, background analysis cleanly persists `provider_unavailable` with `proposed_outcome: null`).
 
 ## Starting the API Server
 
@@ -37,32 +37,181 @@ uv run uvicorn auditra.main:app --reload --host 127.0.0.1 --port 8000
 
 ## Implemented Health Endpoints
 
-Only liveness and readiness routes exist in the foundation build. For planned Batch 1 business routes, see [`../contracts/batch-1/README.md`](../contracts/batch-1/README.md).
-
 | Method & Path | Purpose | Status Codes | Example Response |
 |---|---|---|---|
 | `GET /health/live` | Confirms the API process is running (independent of PostgreSQL) | `200 OK` | `{"status":"live","service":"auditra-api","version":"0.1.0"}` |
 | `GET /health/ready` | Runs a bounded `SELECT 1` connectivity check against PostgreSQL | `200 OK` (healthy) / `503 Service Unavailable` (DB unreachable) | `200`: `{"status":"ready","service":"auditra-api","database":"connected","detail":null}`<br>`503`: `{"status":"unavailable","service":"auditra-api","database":"unavailable","detail":"Database connectivity check failed."}` |
 
-## Database Migrations (Alembic)
+## Database Migrations & Canonical Seeding
 
 Alembic ([`alembic.ini`](alembic.ini) and [`migrations/env.py`](migrations/env.py)) uses `get_settings().database_url` and `auditra.db.Base.metadata` so migrations share the exact database configuration as FastAPI.
 
-With PostgreSQL running and `backend/.env` configured:
+With PostgreSQL running (`docker compose up -d` from repository root or native PostgreSQL) and `backend/.env` configured:
 
 ```powershell
 uv run alembic upgrade head
+uv run alembic current
+uv run alembic heads
+uv run python -m auditra.seed
 ```
 
-Foundation leaves audit tables, evidence storage, and seed data to Batch 1.
+The seed command (`python -m auditra.seed`) is idempotent: running it multiple times preserves existing operational records (`evidence`, `analysis_findings`, and `latest_evidence_id`) without creating duplicates or resetting uploaded evidence.
 
-## Running Tests and Vision Contract Checks
+Canonical Batch 1 identifiers seeded:
+- **Company:** `comp_voltra` (`Voltra Electronics Retail`)
+- **Outlet:** `outlet_voltra_s17` (`Voltra Electronics - Sector 17 Flagship`, `Chandigarh`)
+- **Dealer:** `usr_dealer_s17`
+- **Auditor:** `usr_auditor_01` (`Rohan Kulkarni`)
+- **Checklist:** `chk_retail_compliance` (`1.0.0`)
+- **Rule:** `rule_counter_unobstructed` (`Counter Unobstructed`)
+- **Audit:** `aud_2026_12_voltra_s17` (`status: assigned`, `due_at: 2026-12-18T18:00:00Z`)
 
-Run all backend tests (requires no running PostgreSQL or Gemini key):
+## Batch 1 Evidence Storage & Validation
+
+- **Private storage directory:** `backend/storage/evidence` by default (configurable via `AUDITRA_EVIDENCE_STORAGE_DIR`, resolved deterministically relative to `backend/`). Never mounted as a public static directory and ignored by Git.
+- **Upload size limit:** `10485760` bytes (10 MiB, configurable via `AUDITRA_MAX_UPLOAD_BYTES`).
+- **Image pixel limit:** `25000000` pixels (25 MP, configurable via `AUDITRA_MAX_IMAGE_PIXELS`).
+- **Supported image formats:** `image/jpeg`, `image/png`, and `image/webp` only. Uploads are validated via Pillow (`verify()` + full `load()` pixel decode), checked against declared MIME types to block spoofing, and must be single-frame static photographs (animated/multi-frame images are rejected with HTTP `415`).
+- **Original bytes:** Accepted evidence bytes are stored atomically using server-generated opaque keys (`<evidence_id>.<ext>`) without recompression or path dependence on original filenames.
+
+## Development Identity & Access Control
+
+In `AUDITRA_ENVIRONMENT=development` (on local requests only), protected `/api/v1` endpoints resolve the caller identity from:
+
+```http
+X-Auditra-User-Id: usr_dealer_s17   # Assigned dealer (read audit, upload evidence, read evidence & finding)
+X-Auditra-User-Id: usr_auditor_01   # Assigned auditor (read audit, read evidence & finding; cannot upload)
+```
+
+- Outside `development` (`test` or `production`), `X-Auditra-User-Id` is rejected fail-closed with HTTP `401`.
+- Health endpoints (`/health/live`, `/health/ready`) remain open without identity headers.
+- Client-supplied role headers are never trusted; permissions are resolved from PostgreSQL outlet/audit assignments.
+- **Frontend coordination note (Faaiz):** [`apps/web/src/lib/api.ts`](../apps/web/src/lib/api.ts) currently sends requests without `X-Auditra-User-Id` and must attach the development identity header when calling `/api/v1/...` in development. Because plain `<img>` elements cannot attach custom headers, the frontend retrieves private evidence via authenticated `fetch` and renders the returned `Blob` through an object URL.
+
+## Batch 1 API Endpoints & Error Conventions
+
+All business routes are mounted under `/api/v1`:
+
+| Method & Path | Purpose | Success Status |
+|---|---|---|
+| `GET /api/v1/audits/{audit_id}` | Retrieve assigned audit metadata and rule assignments | `200 OK` |
+| `POST /api/v1/audits/{audit_id}/rules/{rule_id}/evidence` | Upload multipart `file` (`JPEG`/`PNG`/`WebP`), store privately, and persist a `pending` finding | `201 Created` |
+| `GET /api/v1/evidence/{evidence_id}/file` | Stream original privately stored image bytes (`Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`) | `200 OK` (binary) |
+| `GET /api/v1/audits/{audit_id}/rules/{rule_id}/finding` | Retrieve finding for `latest_evidence_id` (transitions `pending` → `processing` → terminal state) | `200 OK` |
+
+**Error status conventions:**
+- `400`: Empty, corrupt, or truncated image payload.
+- `401`: Missing or invalid identity, or `X-Auditra-User-Id` used outside `development`.
+- `403`: Caller lacks authorization for the audit/outlet or auditor attempted dealer upload.
+- `404`: Unknown audit/rule/evidence, or `GET .../finding` before any evidence has been uploaded (`"No evidence has been uploaded for this audit rule yet."` — proposed convention requiring confirmation with Faaiz; matches `apps/web/src/lib/review-state.ts`).
+- `413`: Upload exceeds `AUDITRA_MAX_UPLOAD_BYTES` or `AUDITRA_MAX_IMAGE_PIXELS`.
+- `415`: Unsupported format, animated/multi-frame image, or MIME-type mismatch.
+- `422`: Missing or malformed multipart form request.
+- `500` / `503`: Storage inconsistency (sanitized without leaking paths) or database persistence failure.
+
+**Latest-evidence behavior:** Each accepted upload acquires a `SELECT ... FOR UPDATE` row lock on `audit_rules`, increments a monotonic `upload_sequence`, stores every upload independently, and updates `latest_evidence_id` transactionally. Analysis workers only update their own `analysis_findings` row and never mutate `latest_evidence_id` or `upload_sequence`. Older uploads remain retrievable via `/api/v1/evidence/{evidence_id}/file`, and `GET .../finding` always resolves by `latest_evidence_id`.
+
+## Background Vision Analysis Lifecycle (Phase 2)
+
+- **Service & dependency injection:** [`src/auditra/services/analysis.py`](src/auditra/services/analysis.py) manages claiming, integrity checks, `AnalysisRequest` construction, result validation, and terminal persistence. [`create_app`](src/auditra/main.py) accepts optional `analyzer` or `analyzer_factory` overrides for tests and defaults in runtime to per-invocation `GeminiVisionAnalyzer(settings=resolved)` instances (preventing shared mutable client state across threads).
+- **Worker dispatcher & lifecycle:** FastAPI `lifespan` starts and cleanly stops `AnalysisDispatcher` (bounded `ThreadPoolExecutor`, default `AUDITRA_ANALYSIS_WORKER_COUNT=2`, `AUDITRA_ANALYSIS_POLL_INTERVAL_SECONDS=0.5`, `AUDITRA_ANALYSIS_LEASE_SECONDS=120`, toggleable via `AUDITRA_ANALYSIS_AUTO_DISPATCH`). `POST .../evidence` commits the `pending` row, wakes the dispatcher, and immediately returns HTTP `201` without blocking on inference.
+- **State machine:**
+  - `pending` (`proposed_outcome: null`) — upload accepted, awaiting worker claim.
+  - `processing` (`proposed_outcome: null`) — committed before analyzer invocation so concurrent `GET .../finding` calls observe active progress.
+  - `completed` (`proposed_outcome`: `pass` | `fail` | `insufficient_evidence` | `needs_review`, `advisory_only: true`).
+  - `provider_unavailable` (`proposed_outcome: null`) — missing `AUDITRA_GEMINI_API_KEY`, timeout, network failure, quota (`429`), or `5xx` from Gemini; original evidence preserved.
+  - `failed` (`proposed_outcome: null`) — missing/corrupt stored file, SHA-256 mismatch, unexpected analyzer exception, mismatched IDs, or invalid response payload; original evidence preserved.
+- **Claiming & stale-worker protection:** Workers claim eligible `pending` or expired-lease `processing` rows using PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED`, assign a unique `claim_token` and `lease_expires_at`, release DB locks before invoking Gemini, and perform a conditional `UPDATE ... WHERE finding_id = :id AND processing_status = 'processing' AND claim_token = :token` so stale workers cannot overwrite newer attempts.
+- **Restart recovery:** Clean shutdown releases uncompleted claims owned by the stopping process's `claim_token`s back to `pending`; hard crashes recover automatically once `lease_expires_at <= now` without stealing active leases from live workers. Terminal states (`completed`, `provider_unavailable`, `failed`) survive restarts and are never re-executed automatically.
+- **Finding ID strategy:** The backend owns a stable `fnd_<hex>` primary key created at upload time (`analysis_findings.finding_id`) and preserves it across all transitions; the adapter's generated ID is recorded internally in `analysis_findings.provider_finding_id`.
+
+### Backend Analyzer Invocation Pattern (For Veer)
+
+From [`src/auditra/services/analysis.py`](src/auditra/services/analysis.py), the backend loads persisted evidence and rule context, builds `AnalysisRequest` with verified original bytes, invokes `VisionAnalyzer.analyze`, and validates before persisting:
+
+```python
+job = claim_next_analysis_job(session_factory, lease_seconds=120)
+request = build_analysis_request(job, storage)
+# Constructs:
+# AnalysisRequest(
+#     audit_id=job.audit_id,
+#     rule_id=job.rule_id,
+#     rule_criterion=job.rule_criterion,
+#     required_view=job.required_view,
+#     evidence_id=job.evidence_id,
+#     image_bytes=verified_original_bytes,
+#     media_type=job.media_type,
+# )
+raw_result = analyzer_factory().analyze(request)
+outcome = validate_analyzer_result(raw_result, job)
+persist_terminal_outcome(session_factory, job, outcome)
+```
+
+### Frontend Integration Handoff Summary (For Faaiz)
+
+- **Headers in development:** Include `X-Auditra-User-Id: usr_dealer_s17` (dealer upload/read) or `X-Auditra-User-Id: usr_auditor_01` (auditor read) on all `/api/v1/*` requests.
+- **Private image rendering:** Fetch `/api/v1/evidence/{evidence_id}/file` with `X-Auditra-User-Id` and render the returned `Blob` via `URL.createObjectURL(...)`.
+- **Finding lifecycle:** `GET .../finding` returns `404` before any upload (`"No evidence has been uploaded for this audit rule yet."`), then `200` with `processing_status` (`pending` → `processing` → `completed` | `provider_unavailable` | `failed`). `proposed_outcome` is non-null (`pass` | `fail` | `insufficient_evidence` | `needs_review`) **only** when `processing_status == "completed"`, and `advisory_only` is always `true`.
+- **Latest-evidence correlation:** Always re-read `latest_evidence_id` from `GET /api/v1/audits/{audit_id}` and correlate `finding.evidence_id` against it.
+
+## Reproducible PowerShell 5.1 Verification Examples
+
+Working directory: `backend/` (with API running via `uv run uvicorn auditra.main:app --host 127.0.0.1 --port 8000`).
 
 ```powershell
-uv run pytest -v
+$base = "http://127.0.0.1:8000"
+$audit = "aud_2026_12_voltra_s17"
+$rule = "rule_counter_unobstructed"
+$dealer = "X-Auditra-User-Id: usr_dealer_s17"
+$auditor = "X-Auditra-User-Id: usr_auditor_01"
+
+# 1. Retrieve assigned audit
+curl.exe -H $dealer "$base/api/v1/audits/$audit"
+
+# 2. Upload counter photograph (dealer only)
+curl.exe -X POST `
+  -H $dealer `
+  -F "file=@evaluation/counter_photos/obstructed_counter.jpg;type=image/jpeg" `
+  "$base/api/v1/audits/$audit/rules/$rule/evidence"
+
+# 3. Retrieve private evidence file (binary stream; replace <evidence_id>)
+curl.exe -i -H $auditor `
+  "$base/api/v1/evidence/<evidence_id>/file" `
+  -o retrieved-counter.jpg
+
+# 4. Retrieve current finding (transitions from pending -> processing -> terminal)
+curl.exe -H $auditor "$base/api/v1/audits/$audit/rules/$rule/finding"
 ```
+
+Observed local verification responses (`obstructed_counter.jpg`, `690334` bytes, SHA-256 `b612a0089e3c266042649e6b0cf6e634264f254b397fe33054591e87f43cee96`):
+- `POST .../evidence` -> `HTTP 201`:
+  `{"evidence_id":"ev_ff3f90a39e0e4115","audit_id":"aud_2026_12_voltra_s17","rule_id":"rule_counter_unobstructed","uploaded_by":"usr_dealer_s17","media_type":"image/jpeg","byte_size":690334,"private_url":"/api/v1/evidence/ev_ff3f90a39e0e4115/file","processing_status":"pending","uploaded_at":"2026-12-14T09:42:17.241590Z"}`
+- `GET /api/v1/evidence/ev_ff3f90a39e0e4115/file` -> `HTTP 200`, `Content-Type: image/jpeg`, `Content-Length: 690334`, `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`; downloaded SHA-256 matched `b612a0089e3c266042649e6b0cf6e634264f254b397fe33054591e87f43cee96`.
+- `GET .../finding` (live `GeminiVisionAnalyzer` with `AUDITRA_GEMINI_API_KEY` set) -> `HTTP 200`:
+  `{"finding_id":"fnd_0c34b74d8f1f403f","audit_id":"aud_2026_12_voltra_s17","rule_id":"rule_counter_unobstructed","evidence_id":"ev_ff3f90a39e0e4115","processing_status":"completed","proposed_outcome":"fail","observation":"Stacked cardboard boxes, a tall promotional standee, and multiple loose cables on the floor directly obstruct the customer approach path in front of the checkout counter.","advisory_only":true}`
+- `GET .../finding` (live `GeminiVisionAnalyzer` without `AUDITRA_GEMINI_API_KEY`) -> `HTTP 200`:
+  `{"finding_id":"fnd_5d492128879c4b30","audit_id":"aud_2026_12_voltra_s17","rule_id":"rule_counter_unobstructed","evidence_id":"ev_ee2775cb955c4a37","processing_status":"provider_unavailable","proposed_outcome":null,"observation":"Gemini API credentials are not configured; set AUDITRA_GEMINI_API_KEY to run vision analysis.","advisory_only":true}`
+
+## Running Tests (Unit & PostgreSQL Integration)
+
+The test suite includes DB-independent unit tests and PostgreSQL integration tests (targeting disposable `auditra_test` — never `auditra_dev`):
+
+```powershell
+# Optional override (database name must end with _test):
+# $env:AUDITRA_TEST_DATABASE_URL = "postgresql+psycopg://auditra:auditra_dev_password@localhost:5432/auditra_test"
+uv run pytest -v
+
+# If Windows denies access to default cache or %LOCALAPPDATA%\Temp pytest folders:
+uv run pytest -v -p no:cacheprovider --basetemp="<writable-disposable-temp-dir>"
+```
+
+> **Known runtime & environment limitations:**
+> - Background analysis uses an in-process PostgreSQL-backed dispatcher with lease recovery (at-least-once semantics across hard process crashes).
+> - `UploadBodyLimitMiddleware` bounds both `Content-Length` and chunked upload streams on `POST /api/v1/audits/*/rules/*/evidence` (`AUDITRA_MAX_UPLOAD_BYTES + 64 KiB`) before multipart parsing; upstream proxy/ASGI request-body limits remain recommended for production.
+> - PostgreSQL and private filesystem writes do not share a distributed atomic transaction; confirmed DB rollback deletes the new file, while transport ambiguity during `COMMIT` preserves it.
+> - `compose.yaml` binds PostgreSQL port `5432` on all interfaces by default; restrict to `127.0.0.1` in local-only setups when coordinated.
+> - `X-Auditra-User-Id` is a development-only identity simulation restricted to local `development` mode and is not production authentication.
+> - Live Gemini inference requires `AUDITRA_GEMINI_API_KEY` in `backend/.env`. At default `AUDITRA_GEMINI_TIMEOUT_SECONDS=30` on `gemini-4-hydrogen`, calls exceeding 30s raise `google.genai._interactions_errors.APITimeoutError`, which `GeminiVisionAnalyzer._classify_exception` currently maps to `failed` rather than `provider_unavailable` (tracked for coordination with Veer).
 
 The vision contract in [`src/auditra/vision/contracts.py`](src/auditra/vision/contracts.py) can also be imported directly without initializing FastAPI, SQLAlchemy, or any AI SDK:
 

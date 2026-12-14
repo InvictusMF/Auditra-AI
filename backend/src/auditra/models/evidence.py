@@ -1,0 +1,174 @@
+"""Relational models for private evidence uploads and advisory analysis findings."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.types import DateTime
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from auditra.db import Base
+
+if TYPE_CHECKING:
+    from auditra.models.audit import AuditRule
+
+
+class Evidence(Base):
+    """Persisted metadata for an accepted photographic evidence upload."""
+
+    __tablename__ = "evidence"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["audit_id", "rule_id"],
+            ["audit_rules.audit_id", "audit_rules.rule_id"],
+            ondelete="RESTRICT",
+            name="fk_evidence_audit_rule",
+        ),
+        UniqueConstraint(
+            "evidence_id",
+            "audit_id",
+            "rule_id",
+            name="uq_evidence_id_audit_rule",
+        ),
+        UniqueConstraint(
+            "audit_id",
+            "rule_id",
+            "upload_sequence",
+            name="uq_evidence_audit_rule_seq",
+        ),
+        CheckConstraint("byte_size > 0", name="ck_evidence_byte_size_positive"),
+        CheckConstraint(
+            "upload_sequence >= 1",
+            name="ck_evidence_upload_sequence_positive",
+        ),
+        CheckConstraint(
+            "media_type IN ('image/jpeg', 'image/png', 'image/webp')",
+            name="ck_evidence_media_type",
+        ),
+        Index("ix_evidence_audit_rule_seq", "audit_id", "rule_id", "upload_sequence"),
+    )
+
+    evidence_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    audit_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    rule_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    uploaded_by: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    media_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    byte_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    sha256_hex: Mapped[str] = mapped_column(String(64), nullable=False)
+    upload_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+    audit_rule: Mapped[AuditRule] = relationship(
+        back_populates="evidence_items",
+        foreign_keys="[Evidence.audit_id, Evidence.rule_id]",
+    )
+    finding: Mapped[AnalysisFinding | None] = relationship(
+        back_populates="evidence",
+        uselist=False,
+        cascade="all, delete-orphan",
+        foreign_keys="[AnalysisFinding.evidence_id, AnalysisFinding.audit_id, AnalysisFinding.rule_id]",
+    )
+
+
+class AnalysisFinding(Base):
+    """Persistent advisory vision analysis record tied to one evidence upload."""
+
+    __tablename__ = "analysis_findings"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["evidence_id", "audit_id", "rule_id"],
+            ["evidence.evidence_id", "evidence.audit_id", "evidence.rule_id"],
+            ondelete="CASCADE",
+            name="fk_findings_evidence_audit_rule",
+        ),
+        CheckConstraint(
+            "processing_status IN ('pending', 'processing', 'completed', 'provider_unavailable', 'failed')",
+            name="ck_findings_processing_status",
+        ),
+        CheckConstraint(
+            "proposed_outcome IS NULL OR proposed_outcome IN ('pass', 'fail', 'insufficient_evidence', 'needs_review')",
+            name="ck_findings_proposed_outcome_values",
+        ),
+        CheckConstraint(
+            "(processing_status = 'completed' AND proposed_outcome IS NOT NULL) "
+            "OR (processing_status <> 'completed' AND proposed_outcome IS NULL)",
+            name="ck_findings_status_outcome_invariant",
+        ),
+        CheckConstraint("advisory_only = true", name="ck_findings_advisory_only"),
+        CheckConstraint(
+            "length(observation) >= 1 AND length(observation) <= 500",
+            name="ck_findings_observation_length",
+        ),
+        CheckConstraint(
+            "attempt_count >= 0",
+            name="ck_findings_attempt_count_nonnegative",
+        ),
+        Index("ix_findings_audit_rule", "audit_id", "rule_id"),
+        Index("ix_findings_status_lease", "processing_status", "lease_expires_at"),
+    )
+
+    finding_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    evidence_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    audit_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    rule_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    processing_status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="pending",
+    )
+    proposed_outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    observation: Mapped[str] = mapped_column(String(500), nullable=False)
+    advisory_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    provider_finding_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    claim_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    evidence: Mapped[Evidence] = relationship(
+        back_populates="finding",
+        foreign_keys="[AnalysisFinding.evidence_id, AnalysisFinding.audit_id, AnalysisFinding.rule_id]",
+    )
