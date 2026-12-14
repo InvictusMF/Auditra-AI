@@ -1,14 +1,17 @@
-"""SQLAlchemy 2 metadata base and bounded PostgreSQL readiness helpers."""
+"""SQLAlchemy 2 metadata base, session factory, and PostgreSQL readiness helpers."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from auditra.config import Settings, get_settings
 
 
 class Base(DeclarativeBase):
-    """Declarative base for future Auditra AI SQLAlchemy models."""
+    """Declarative base for Auditra AI SQLAlchemy models."""
 
 
 def build_engine(settings: Settings | None = None) -> Engine:
@@ -23,6 +26,30 @@ def build_engine(settings: Settings | None = None) -> Engine:
         pool_pre_ping=True,
         connect_args=connect_args,
     )
+
+
+def build_session_factory(engine: Engine) -> sessionmaker[Session]:
+    """Create a SQLAlchemy 2 session factory bound to the given engine."""
+    return sessionmaker(
+        bind=engine,
+        autoflush=False,
+        autocommit=False,
+        expire_on_commit=False,
+    )
+
+
+@contextmanager
+def session_scope(session_factory: sessionmaker[Session]) -> Iterator[Session]:
+    """Provide a transactional session scope for CLI and background operations."""
+    session = session_factory()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
 
 
 def check_database_ready(engine: Engine, timeout_ms: int = 2000) -> bool:

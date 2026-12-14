@@ -17,7 +17,7 @@ def test_alembic_script_directory_loads_cleanly() -> None:
     alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
 
     script_dir = ScriptDirectory.from_config(alembic_cfg)
-    assert script_dir.get_heads() == []
+    assert script_dir.get_heads() == ["20261214_0002"]
 
 
 def test_alembic_offline_uses_effective_fastapi_database_url(monkeypatch) -> None:
