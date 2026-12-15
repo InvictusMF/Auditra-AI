@@ -650,3 +650,458 @@ def test_cli_runner_rejects_unsupported_extension(
 
     assert exit_code == 1
     assert "Unsupported image extension" in captured.err
+
+
+# ---------------------------------------------------------------------------
+# Batch 2 multi-rule analysis tests (Issue #11, Phase 3)
+# ---------------------------------------------------------------------------
+
+from auditra.vision.contracts import (  # noqa: E402
+    AnalysisJobInput,
+    AnalysisJobResult,
+    EvidenceInput,
+    ProposedFindingV2,
+    QualityWarning,
+    QualityWarningCode,
+    ReferenceImageInput,
+)
+from auditra.vision.prompts import DEFAULT_PROMPT_VERSION  # noqa: E402
+
+_B2_SAMPLE_JPEG = b"\xff\xd8\xff\xe0batch2-jpeg-bytes\xff\xd9"
+
+
+def _make_b2_job(**overrides: Any) -> AnalysisJobInput:
+    payload: dict[str, Any] = {
+        "job_id": "job-b2-001",
+        "audit_id": "audit-counter-1",
+        "submission_id": "sub-100",
+        "submission_version": 2,
+        "rule_id": "rule_counter_unobstructed",
+        "rule_version": "1.0",
+        "rule_category": "store_operations",
+        "rule_criterion": "The checkout counter and customer approach must be unobstructed.",
+        "required_view": "front_counter_wide",
+        "na_eligible": False,
+        "evidence_items": [
+            EvidenceInput(
+                evidence_id="ev-b2-1",
+                image_bytes=_B2_SAMPLE_JPEG,
+                media_type="image/jpeg",
+            )
+        ],
+        "reference_image": None,
+        "reference_image_required": False,
+        "prompt_version": DEFAULT_PROMPT_VERSION,
+        "model_name": None,
+    }
+    payload.update(overrides)
+    return AnalysisJobInput(**payload)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "observation"),
+    [
+        (ProposedOutcome.PASS, "Counter surface and customer walkway are unobstructed."),
+        (ProposedOutcome.FAIL, "Stacked carton blocks the customer side of the counter."),
+        (
+            ProposedOutcome.INSUFFICIENT_EVIDENCE,
+            "Cropped framing hides the customer approach area.",
+        ),
+        (
+            ProposedOutcome.NEEDS_REVIEW,
+            "Heavy reflection prevents confirming whether the lane is clear.",
+        ),
+    ],
+)
+def test_multirule_supports_all_four_outcomes(
+    outcome: ProposedOutcome, observation: str
+) -> None:
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": outcome.value,
+                    "observation": observation,
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [],
+                }
+            ),
+        )
+    )
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+    job = _make_b2_job()
+
+    result = analyzer.analyze_multirule(job)
+
+    assert isinstance(result, AnalysisJobResult)
+    finding = result.finding
+    assert isinstance(finding, ProposedFindingV2)
+    assert finding.processing_status == ProcessingStatus.COMPLETED
+    assert finding.proposed_outcome == outcome
+    assert finding.observation == observation
+    assert finding.evidence_ids == ["ev-b2-1"]
+    assert finding.job_id == job.job_id
+    assert finding.audit_id == job.audit_id
+    assert finding.rule_id == job.rule_id
+    assert finding.submission_id == job.submission_id
+    assert finding.submission_version == job.submission_version
+    assert finding.advisory_only is True
+    assert finding.prompt_version == DEFAULT_PROMPT_VERSION
+    assert finding.model_name == "gemini-4-hydrogen"
+    assert finding.completed_at is not None
+    assert result.error_code is None
+    assert result.retryable is False
+    assert result.latency_ms is not None and result.latency_ms >= 0
+
+
+def test_multirule_multiple_evidence_and_reference_comparison() -> None:
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "observation": "Promotional topper differs from approved reference in ev-2.",
+                    "evidence_ids": ["ev-1", "ev-2"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-2",
+                            "label": "mismatched_topper",
+                            "x_min": 0.15,
+                            "y_min": 0.05,
+                            "x_max": 0.65,
+                            "y_max": 0.45,
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+    job = _make_b2_job(
+        rule_id="rule_reference_display_match",
+        rule_category="visual_merchandising",
+        rule_criterion="End-cap arrangement must match approved reference planogram.",
+        required_view="display_front",
+        evidence_items=[
+            EvidenceInput(evidence_id="ev-1", image_bytes=_B2_SAMPLE_JPEG, media_type="image/jpeg"),
+            EvidenceInput(evidence_id="ev-2", image_bytes=_B2_SAMPLE_JPEG, media_type="image/jpeg"),
+        ],
+        reference_image=ReferenceImageInput(
+            reference_image_id="ref-plan-1",
+            image_bytes=_B2_SAMPLE_JPEG,
+            media_type="image/jpeg",
+        ),
+        reference_image_required=True,
+    )
+    warning = QualityWarning(
+        code=QualityWarningCode.BLURRY,
+        severity="warning",
+        guidance="Hold the camera steady.",
+    )
+
+    result = analyzer.analyze_multirule(job, quality_warnings=[warning])
+
+    assert result.finding.processing_status == ProcessingStatus.COMPLETED
+    assert result.finding.proposed_outcome == ProposedOutcome.FAIL
+    assert result.finding.evidence_ids == ["ev-1", "ev-2"]
+    assert len(result.finding.bounding_regions) == 1
+    assert result.finding.bounding_regions[0].evidence_id == "ev-2"
+    assert result.finding.quality_warnings == [warning]
+
+    sent_call = fake_client.interactions.calls[0]
+    sent_images = [part for part in sent_call["input"] if part.get("type") == "image"]
+    assert len(sent_images) == 3  # 2 evidence images + 1 approved reference image
+
+
+def test_multirule_missing_required_reference_fails_without_provider_call() -> None:
+    fake_client = _FakeClient(lambda _kw: pytest.fail("Provider should not be called"))
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+    job = _make_b2_job(
+        rule_id="rule_reference_display_match",
+        rule_category="visual_merchandising",
+        reference_image=None,
+        reference_image_required=True,
+    )
+
+    result = analyzer.analyze_multirule(job)
+
+    assert result.finding.processing_status == ProcessingStatus.FAILED
+    assert result.finding.proposed_outcome is None
+    assert result.error_code == "missing_reference_image"
+    assert result.retryable is False
+    assert fake_client.interactions.calls == []
+
+
+def test_multirule_empty_evidence_returns_insufficient_evidence_without_provider_call() -> None:
+    fake_client = _FakeClient(lambda _kw: pytest.fail("Provider should not be called"))
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+    job = _make_b2_job(evidence_items=[])
+
+    result = analyzer.analyze_multirule(job)
+
+    assert result.finding.processing_status == ProcessingStatus.COMPLETED
+    assert result.finding.proposed_outcome == ProposedOutcome.INSUFFICIENT_EVIDENCE
+    assert result.finding.evidence_ids == []
+    assert result.error_code is None
+    assert result.retryable is False
+    assert fake_client.interactions.calls == []
+
+
+def test_multirule_accepts_dynamic_custom_rule_outside_pilot_catalog() -> None:
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "pass",
+                    "observation": "Fire extinguisher seal and clearance look intact.",
+                    "evidence_ids": ["ev-custom-1"],
+                    "bounding_regions": [],
+                }
+            ),
+        )
+    )
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+    job = _make_b2_job(
+        rule_id="rule_custom_fire_extinguisher",
+        rule_category="safety_compliance",
+        rule_criterion="Fire extinguisher must be mounted and unobstructed.",
+        required_view="safety_corner",
+        evidence_items=[
+            EvidenceInput(
+                evidence_id="ev-custom-1",
+                image_bytes=_B2_SAMPLE_JPEG,
+                media_type="image/jpeg",
+            )
+        ],
+    )
+
+    result = analyzer.analyze_multirule(job)
+
+    assert result.finding.processing_status == ProcessingStatus.COMPLETED
+    assert result.finding.proposed_outcome == ProposedOutcome.PASS
+    assert result.finding.rule_id == "rule_custom_fire_extinguisher"
+
+
+def test_multirule_rejects_unauthorized_evidence_id() -> None:
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "observation": "Blocked aisle seen.",
+                    "evidence_ids": ["ev-hallucinated-999"],
+                    "bounding_regions": [],
+                }
+            ),
+        )
+    )
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+
+    result = analyzer.analyze_multirule(_make_b2_job())
+
+    assert result.finding.processing_status == ProcessingStatus.FAILED
+    assert result.finding.proposed_outcome is None
+    assert result.error_code == "invalid_evidence_ref"
+    assert result.retryable is False
+
+
+def test_multirule_rejects_unauthorized_evidence_id_in_bounding_region() -> None:
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "observation": "Obstruction near register.",
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-other-dealer-photo",
+                            "label": "obstruction",
+                            "x_min": 0.1,
+                            "y_min": 0.1,
+                            "x_max": 0.4,
+                            "y_max": 0.4,
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+
+    result = analyzer.analyze_multirule(_make_b2_job())
+
+    assert result.finding.processing_status == ProcessingStatus.FAILED
+    assert result.finding.proposed_outcome is None
+    assert result.error_code == "invalid_evidence_ref"
+    assert result.retryable is False
+
+
+def test_multirule_suppresses_invalid_bounding_region_geometry_but_keeps_valid_boxes() -> None:
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "observation": "Cardboard box obstructs the counter approach.",
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": "bad_zero_area",
+                            "x_min": 0.5,
+                            "y_min": 0.5,
+                            "x_max": 0.5,
+                            "y_max": 0.8,
+                        },
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": "out_of_bounds",
+                            "x_min": -0.2,
+                            "y_min": 0.1,
+                            "x_max": 1.3,
+                            "y_max": 0.9,
+                        },
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": "cardboard_box",
+                            "x_min": 0.2,
+                            "y_min": 0.3,
+                            "x_max": 0.6,
+                            "y_max": 0.8,
+                        },
+                    ],
+                }
+            ),
+        )
+    )
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+
+    result = analyzer.analyze_multirule(_make_b2_job())
+
+    assert result.finding.processing_status == ProcessingStatus.COMPLETED
+    assert result.finding.proposed_outcome == ProposedOutcome.FAIL
+    assert len(result.finding.bounding_regions) == 1
+    assert result.finding.bounding_regions[0].label == "cardboard_box"
+
+
+@pytest.mark.parametrize(
+    ("raw_output", "expected_error_code"),
+    [
+        ("", "empty_output"),
+        ("   \n\t", "empty_output"),
+        ("{not valid json", "malformed_json"),
+        ('{"proposed_outcome": "approve", "observation": "ok"}', "schema_validation_failed"),
+        ('{"proposed_outcome": "pass"}', "schema_validation_failed"),
+        ('["not", "an", "object"]', "malformed_json"),
+    ],
+)
+def test_multirule_invalid_model_outputs_fail_non_retryably(
+    raw_output: str, expected_error_code: str
+) -> None:
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(status="completed", output_text=raw_output)
+    )
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+
+    result = analyzer.analyze_multirule(_make_b2_job())
+
+    assert result.finding.processing_status == ProcessingStatus.FAILED
+    assert result.finding.proposed_outcome is None
+    assert result.error_code == expected_error_code
+    assert result.retryable is False
+    assert len(fake_client.interactions.calls) == 1
+
+
+def test_multirule_unsupported_prompt_version_fails_explicitly() -> None:
+    fake_client = _FakeClient(lambda _kw: pytest.fail("Provider should not be called"))
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+
+    result = analyzer.analyze_multirule(_make_b2_job(prompt_version="b2-v999"))
+
+    assert result.finding.processing_status == ProcessingStatus.FAILED
+    assert result.finding.proposed_outcome is None
+    assert result.error_code == "unsupported_prompt_version"
+    assert result.retryable is False
+    assert fake_client.interactions.calls == []
+
+
+def test_multirule_missing_credentials_non_retryable() -> None:
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(gemini_api_key=""))
+
+    result = analyzer.analyze_multirule(_make_b2_job())
+
+    assert result.finding.processing_status == ProcessingStatus.PROVIDER_UNAVAILABLE
+    assert result.finding.proposed_outcome is None
+    assert result.error_code == "missing_credentials"
+    assert result.retryable is False
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_error_code", "expected_retryable"),
+    [
+        (TimeoutError("request timed out"), "timeout", True),
+        (httpx.ReadTimeout("read timed out"), "timeout", True),
+        (ConnectionError("socket closed"), "network_error", True),
+        (httpx2.ConnectError("dns failed"), "network_error", True),
+        (
+            genai_errors.APIError(
+                429, {"error": {"message": "Rate limit exceeded, retry shortly"}}, response=None
+            ),
+            "rate_limited",
+            True,
+        ),
+        (
+            genai_errors.APIError(
+                503, {"error": {"message": "Service temporarily unavailable"}}, response=None
+            ),
+            "service_unavailable",
+            True,
+        ),
+        (
+            genai_errors.APIError(
+                429,
+                {"error": {"message": "Quota exceeded for billing project"}},
+                response=None,
+            ),
+            "quota_exhausted",
+            False,
+        ),
+        (
+            genai_errors.APIError(
+                401, {"error": {"message": "API key not valid"}}, response=None
+            ),
+            "auth_error",
+            False,
+        ),
+        (
+            genai_errors.APIError(
+                404, {"error": {"message": "Model gemini-unknown not found"}}, response=None
+            ),
+            "unsupported_model",
+            False,
+        ),
+    ],
+)
+def test_multirule_error_taxonomy_and_zero_internal_retries(
+    exc: Exception, expected_error_code: str, expected_retryable: bool
+) -> None:
+    def _raise(_kw: dict[str, Any]) -> Any:
+        raise exc
+
+    fake_client = _FakeClient(_raise)
+    analyzer = GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client)
+
+    result = analyzer.analyze_multirule(_make_b2_job())
+
+    assert result.finding.processing_status == ProcessingStatus.PROVIDER_UNAVAILABLE
+    assert result.finding.proposed_outcome is None
+    assert result.error_code == expected_error_code
+    assert result.retryable is expected_retryable
+    assert len(fake_client.interactions.calls) == 1

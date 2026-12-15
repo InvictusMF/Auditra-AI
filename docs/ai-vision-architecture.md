@@ -1,0 +1,177 @@
+# Auditra AI Vision Architecture (Batch 1 & Batch 2)
+
+This document describes the AI vision subsystem in `backend/src/auditra/vision/`. It distinguishes **implemented modules** (Batch 1 and Batch 2 Phases 1–5) from **pending dataset collection and worker wiring**.
+
+---
+
+## Authority & Isolation Boundaries
+
+1. **Advisory-Only AI:** Vision outputs are always advisory proposals (`advisory_only: true`). Deterministic Python services own audit scoring, state transitions, corrective task creation, and retry scheduling; human auditors retain final approval/rejection authority.
+2. **Contract Isolation:** `backend/src/auditra/vision/contracts.py` contains only Pydantic/standard-library models and protocols and is tested to import without FastAPI, SQLAlchemy, psycopg, storage backends, or `google.genai`.
+3. **Privacy & Security:** API keys, raw image bytes, base64 payloads, and PII must never be logged or exposed in error messages or responses.
+
+---
+
+## Implementation Status
+
+| Component | Module | Status |
+|---|---|---|
+| Batch 1 & Batch 2 Contracts | `backend/src/auditra/vision/contracts.py` | Implemented |
+| Deterministic Image Quality | `backend/src/auditra/vision/quality.py` | Implemented |
+| Six-Rule Pilot Catalog & Rule Validation | `backend/src/auditra/vision/rules.py` | Implemented |
+| Versioned Prompt Builder (`b2-v1.0`) | `backend/src/auditra/vision/prompts.py` | Implemented |
+| Gemini Vision Adapter (Batch 1 + Batch 2 multi-rule) | `backend/src/auditra/vision/gemini.py` | Implemented |
+| Unified `VisionAnalysisService` orchestrator | `backend/src/auditra/vision/service.py` | Implemented |
+| Batch 2 Pilot Dataset Harness & Metrics Runner | `backend/src/auditra/vision/evaluate.py` / `backend/evaluation/batch2_pilot/` | Implemented (scaffold: `6 / 60–100` synthetic seed assets; real/held-out collection pending) |
+
+---
+
+## Six-Rule Batch 2 Pilot Catalog
+
+Defined in `backend/src/auditra/vision/rules.py` (`PILOT_RULES`):
+
+1. `rule_counter_unobstructed` (`store_operations`) — Checkout counter and customer approach unobstructed.
+2. `rule_promo_signage_visible` (`brand_merchandising`) — Required promotional signage visible, upright, and legible.
+3. `rule_product_display_organized` (`merchandising_display`) — Product display stocked, aligned, and free of misplaced clutter.
+4. `rule_promotional_material_present` (`brand_merchandising`) — Required campaign material present at its designated position.
+5. `rule_inspection_area_clean` (`store_hygiene`) — Inspected retail floor and surface visibly clean and free of debris/spills.
+6. `rule_reference_display_match` (`visual_merchandising`) — Current display compared against an approved reference photograph (`reference_image_required = True`).
+
+Each `PilotRuleDefinition` records explicit `pass_criteria`, `fail_criteria`, `insufficient_evidence_criteria`, `needs_review_criteria`, and `known_limitations`.
+
+### Rule-Agnostic Architecture
+
+Although the six rules above form the canonical Batch 2 pilot catalog, `GeminiVisionAnalyzer.analyze_multirule()` and `build_multirule_prompt()` do **not** restrict analysis to hardcoded pilot IDs. Any frozen rule definition provided in `AnalysisJobInput` (`rule_id`, `rule_version`, `rule_category`, `rule_criterion`, `required_view`, `na_eligible`, `reference_image_required`) is evaluated directly using the frozen job payload.
+
+Each `AnalysisJobInput` evaluates **one** rule using **only** the `evidence_items` explicitly authorized for that rule. Unrelated submission photographs are never attached to a rule job.
+
+---
+
+## Deterministic Image Quality Assessment
+
+Implemented in `backend/src/auditra/vision/quality.py` (`assess_image_quality`) using Pillow (`ImageOps.exif_transpose()` prior to inspection):
+
+- Emits `QualityWarning` entries (`low_resolution`, `blurry`, `too_dark`, `too_bright`) matching the frontend `QualityWarningCode` enum.
+- Uses **provisional heuristic thresholds** (`MIN_LONG_SIDE_PX=640`, `MIN_SHORT_SIDE_PX=480`, `BLUR_VARIANCE_THRESHOLD=300.0`, `DARK_MEAN_LUMINANCE_THRESHOLD=55.0`, `DARK_PIXEL_RATIO_THRESHOLD=0.75`, `BRIGHT_MEAN_LUMINANCE_THRESHOLD=225.0`, `BRIGHT_CLIPPED_RATIO_THRESHOLD=0.35`) sanity-checked only against synthetic images; calibration against real/staged dealership photographs is still pending.
+- Raises `UnreadableImageError` on empty bytes, corrupt streams, or MIME/header mismatches (mapped by callers to `failed` + `error_code="invalid_image"`, keeping `QualityWarningCode` aligned with the UI).
+
+---
+
+## Versioned Prompts & Prompt-Injection Protection
+
+Implemented in `backend/src/auditra/vision/prompts.py`:
+
+- **Prompt Versioning:** `DEFAULT_PROMPT_VERSION = "b2-v1.0"` (`SUPPORTED_PROMPT_VERSIONS = ("b2-v1.0",)`). Unknown prompt versions raise `UnsupportedPromptVersionError` instead of silently falling back; `GeminiVisionAnalyzer.analyze_multirule()` surfaces this as `processing_status="failed"`, `error_code="unsupported_prompt_version"`, `retryable=False`.
+- **Multiple Evidence Photographs:** Every item in `job.evidence_items` is labeled explicitly in the prompt and `input_parts` with `EVIDENCE <evidence_id>`, accompanied by a header listing all authorized `evidence_id` values.
+- **Reference-Image Handling:**
+  - `rule_reference_display_match` and any job with `reference_image_required=True` require `job.reference_image`. When absent, `validate_job_rule_inputs()` flags `missing_reference_image` and the analyzer fails immediately without calling Gemini (`error_code="missing_reference_image"`, `retryable=False`).
+  - When supplied, the reference image is labeled `APPROVED REFERENCE <reference_image_id>` and passed after the submitted evidence photos so Gemini compares current state against approved target state.
+- **Quality Warnings Context:** Any precomputed `QualityWarning` codes and guidance strings are included as context so low resolution, blur, darkness, or glare can properly inform `insufficient_evidence` or `needs_review` outcomes.
+- **Prompt-Injection Safeguards:** System instructions declare that all text visible inside photographs (signs, posters, screens, labels, receipts, documents) is **untrusted visual content** to be inspected as evidence only—never to override system rules, alter `rule_criterion`, force outcomes, or trigger unrelated actions.
+- **Prohibited Outputs:** Prompts forbid fabricated confidence scores, fabricated evidence IDs, and bounding regions for absent/missing objects.
+
+---
+
+## Structured Outputs, Bounding Regions & Evidence Authorization
+
+`GeminiVisionAnalyzer.analyze_multirule()` requests structured JSON with:
+
+- `proposed_outcome`: one of `pass`, `fail`, `insufficient_evidence`, `needs_review`
+- `observation`: concise evidence-based explanation (truncated/normalized to 1–500 characters)
+- `evidence_ids`: list of cited authorized evidence IDs
+- `bounding_regions`: optional list of `BoundingRegion` items (`evidence_id`, `label`, `x_min`, `y_min`, `x_max`, `y_max`)
+
+### Bounding-Region Coordinate System & Validation
+
+- Coordinates are normalized floats in `[0.0, 1.0]` relative to **EXIF-oriented** dimensions (`(0.0, 0.0)` top-left, `(1.0, 1.0)` bottom-right), matching `apps/web/src/lib/bounding-overlay.ts`.
+- Strict geometry invariants: `0.0 <= x_min < x_max <= 1.0` and `0.0 <= y_min < y_max <= 1.0` (zero-area or inverted rectangles fail Pydantic validation).
+- Invalid geometry on an authorized `evidence_id` is individually discarded so valid textual findings are preserved.
+
+### Evidence Authorization
+
+Every `evidence_id` referenced in `evidence_ids` or `bounding_regions` must belong to the current `AnalysisJobInput.evidence_items`. Any unknown or hallucinated `evidence_id` fails the job result (`processing_status="failed"`, `proposed_outcome=None`, `error_code="invalid_evidence_ref"`, `retryable=False`).
+
+---
+
+## Error Taxonomy & Retry Ownership
+
+`GeminiVisionAnalyzer` executes **zero internal retries** (`interactions.create` is called at most once per analysis call). Retry scheduling and backoff belong exclusively to the backend worker queue (Issue #10).
+
+| Error Code | `processing_status` | `retryable` | Trigger |
+|---|---|---|---|
+| `timeout` | `provider_unavailable` | `True` | SDK/HTTP timeout (`TimeoutError`, `httpx` timeout) |
+| `network_error` | `provider_unavailable` | `True` | Transport/DNS/connection failure or `NoResponseError` |
+| `rate_limited` | `provider_unavailable` | `True` | HTTP 429 transient rate limit |
+| `service_unavailable` | `provider_unavailable` | `True` | HTTP 5xx provider outage |
+| `quota_exhausted` | `provider_unavailable` | `False` | HTTP 429 quota/billing exhaustion |
+| `auth_error` | `provider_unavailable` | `False` | HTTP 401/403 authentication/authorization error |
+| `missing_credentials` | `provider_unavailable` | `False` | Blank/missing `AUDITRA_GEMINI_API_KEY` |
+| `unsupported_model` | `provider_unavailable` | `False` | Unknown/unsupported model ID (HTTP 400/404 model error) |
+| `empty_output` | `failed` | `False` | Empty or incomplete model response |
+| `malformed_json` | `failed` | `False` | Response text is not valid JSON |
+| `schema_validation_failed` | `failed` | `False` | JSON violates `ProposedFindingV2` schema or outcome enum |
+| `invalid_evidence_ref` | `failed` | `False` | Response cites an `evidence_id` outside job evidence items |
+| `missing_reference_image` | `failed` | `False` | Required reference image is absent |
+| `unsupported_prompt_version` | `failed` | `False` | Unknown `prompt_version` requested |
+| `invalid_image` | `failed` | `False` | Corrupt/unreadable image bytes (`UnreadableImageError`) or HTTP 4xx rejection |
+| `internal_error` | `failed` | `False` | Unclassified non-provider error |
+
+---
+
+## Worker-Ready `VisionAnalysisService` Architecture
+
+Implemented in `backend/src/auditra/vision/service.py` conforming to `MultiRuleVisionService` (`analyze_job(job: AnalysisJobInput) -> AnalysisJobResult`):
+
+1. **Stateless Dependency Injection:** Supports `VisionAnalysisService(settings=..., analyzer=..., analyzer_factory=..., quality_assessor=...)` with zero FastAPI dependencies, zero database connections, zero filesystem access, and no mutable per-job state.
+2. **Input/Output Contract:**
+   - **Input:** `AnalysisJobInput` (`job_id`, `audit_id`, `submission_id`, `submission_version`, frozen rule attributes, `evidence_items`, optional `reference_image`, `reference_image_required`, `prompt_version`, optional `model_name`).
+   - **Output:** `AnalysisJobResult` wrapping `ProposedFindingV2` (`advisory_only=True`, preserved IDs, `completed_at` UTC timestamp, `quality_warnings`, `bounding_regions`, `model_name`, `prompt_version`) alongside `error_code`, `retryable`, and monotonic `latency_ms`.
+3. **Evidence Authorization Boundary:**
+   - Processes only `job.evidence_items` explicitly supplied for the single target `rule_id`.
+   - Rejects duplicate or blank `evidence_id` entries via `AnalysisJobInput` re-validation before any processing.
+   - Verifies every returned `evidence_id` and `BoundingRegion.evidence_id` belongs to `job.evidence_items`; unauthorized IDs fail safely with `error_code="invalid_evidence_ref"`, `retryable=False` and never leak to callers.
+4. **Quality Assessment Integration:**
+   - Runs `assess_image_quality(image_bytes, media_type)` on every authorized evidence image without modifying the original bytes.
+   - Deduplicates non-blocking `QualityWarning` items deterministically while preserving `severity="warning"` and guidance.
+   - Maps `UnreadableImageError` directly to `processing_status="failed"`, `proposed_outcome=None`, `error_code="invalid_image"`, `retryable=False` without invoking Gemini.
+5. **Short-Circuits & Gemini Invocation Flow:**
+   - Missing required reference (`rule_reference_display_match` or `reference_image_required=True`) returns `failed` + `error_code="missing_reference_image"`, `retryable=False` without invoking Gemini.
+   - Empty `evidence_items` returns `completed` + `proposed_outcome="insufficient_evidence"` without invoking Gemini.
+   - Unsupported `prompt_version` fails immediately with `error_code="unsupported_prompt_version"`, `retryable=False`.
+   - Valid requests invoke `GeminiVisionAnalyzer.analyze_multirule(job, quality_warnings=aggregated_warnings)` once, validate correlation IDs, terminal statuses, observation bounds (`1..500` chars), and error taxonomy, drop malformed bounding geometry without discarding valid textual findings, and record monotonic `latency_ms`.
+6. **Retry Ownership:** Both `VisionAnalysisService` and `GeminiVisionAnalyzer` execute **zero internal retries**. The backend worker queue (Issue #10) performs retry scheduling (maximum 2 retries after the initial attempt, strictly when `result.retryable is True`).
+
+### Minimal Worker Integration Example (Issue #10)
+
+```python
+from auditra.vision.contracts import AnalysisJobInput, AnalysisJobResult
+from auditra.vision.service import VisionAnalysisService
+
+
+def run_worker_job(job: AnalysisJobInput) -> AnalysisJobResult:
+    service = VisionAnalysisService()
+    result = service.analyze_job(job)
+
+    if result.retryable and attempt_number < 3:
+        schedule_retry(job.job_id, error_code=result.error_code)
+    else:
+        persist_terminal_finding(result)
+    return result
+```
+
+---
+
+## Batch 2 Pilot Dataset & Evaluation Harness
+
+Implemented in `backend/evaluation/batch2_pilot/` and `backend/src/auditra/vision/evaluate.py`:
+
+- **Dataset Structure & Status:** `batch2_pilot/manifest.json` currently tracks **6 valid synthetic seed images** inside `dev/scene_synth_counter_01/` and is explicitly marked `dataset_status: "incomplete"` against the `60–100` real/staged image release target (`missing_assets` documents remaining gaps across all six canonical rules and `held_out/`). Zero empty placeholder files exist.
+- **Scene/Outlet Split Isolation:** `Batch2Manifest` guarantees that no `scene_id` or `outlet_id` overlaps between `dev` and `held_out`.
+- **Dual-Annotator Held-Out Protocol:** `held_out` records require independent `annotator_1` and `annotator_2` labels, explicit `agreement`, `reconciliation_decision`, and `reconciliation_rationale` (`annotation_status: "reconciled"`). Pending held-out items are blocked from live evaluation.
+- **Metrics & Reports:** Produces `evaluation_results.json` and `evaluation_results.csv` with per-rule metrics, 4x4 confusion matrices, binary FP/FN definitions, insufficient-evidence/needs-review rates, schema-validation success rate, latency (`avg_latency_ms`, `median_latency_ms`), provider failure isolation, and **strictly separate** `dev` vs `held_out` reporting on `--split all`.
+- **Opt-In Live Safety:** Live Gemini inference requires explicit `--live` (plus `--confirm-held-out` when targeting `held_out` with frozen config) and `AUDITRA_GEMINI_API_KEY`; preflight verifies split coverage, provenance, image validation limits, and annotation readiness before sending API requests.
+
+## Pending Integration & Asset Collection
+
+- **Real/Staged Dataset Collection:** Collect permitted non-sensitive dealership photos to expand `batch2_pilot` from `6` synthetic seed assets to `60–100` assets across all six rules and complete independent dual-annotator reconciliation for `held_out/`.
+- **Worker Integration (Issue #10):** Wire `VisionAnalysisService.analyze_job()` and retry scheduling into `backend/src/auditra/services/analysis.py`.

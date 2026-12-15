@@ -1,4 +1,4 @@
-"""Standalone batch evaluation runner for the four labeled counter photos."""
+"""Standalone batch evaluation runners for Batch 1 (4-photo) and Batch 2 (multi-rule)."""
 
 from __future__ import annotations
 
@@ -6,24 +6,38 @@ import argparse
 import csv
 from datetime import datetime, timezone
 from pathlib import Path
+import statistics
 import sys
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
+from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from auditra.config import BACKEND_DIR, get_settings
+from auditra.config import BACKEND_DIR, Settings, get_settings
+from auditra.services.image_validation import ImageValidationError, validate_image_bytes
 from auditra.vision.cli import detect_media_type
 from auditra.vision.contracts import (
+    AllowedMediaType,
+    AnalysisJobInput,
+    AnalysisJobResult,
     AnalysisRequest,
+    EvidenceInput,
     ProcessingStatus,
     ProposedOutcome,
+    ReferenceImageInput,
     VisionAnalyzer,
 )
 from auditra.vision.gemini import GeminiVisionAnalyzer
+from auditra.vision.prompts import DEFAULT_PROMPT_VERSION
+from auditra.vision.service import MultiRuleAnalyzerProtocol, VisionAnalysisService
 
 DEFAULT_PHOTOS_DIR = BACKEND_DIR / "evaluation" / "counter_photos"
 DEFAULT_MANIFEST_PATH = DEFAULT_PHOTOS_DIR / "manifest.json"
 DEFAULT_REPORTS_DIR = BACKEND_DIR / "evaluation" / "reports"
+
+DEFAULT_BATCH2_DATASET_DIR = BACKEND_DIR / "evaluation" / "batch2_pilot"
+DEFAULT_BATCH2_MANIFEST_PATH = DEFAULT_BATCH2_DATASET_DIR / "manifest.json"
+DEFAULT_BATCH2_REPORTS_DIR = DEFAULT_BATCH2_DATASET_DIR / "reports"
 
 ResultCategory = Literal[
     "correct_prediction",
@@ -32,6 +46,32 @@ ResultCategory = Literal[
     "processing_error",
     "input_error",
 ]
+
+SplitName = Literal["dev", "held_out"]
+SplitSelector = Literal["dev", "held_out", "all"]
+
+OUTCOME_ORDER: tuple[ProposedOutcome, ...] = (
+    ProposedOutcome.PASS,
+    ProposedOutcome.FAIL,
+    ProposedOutcome.INSUFFICIENT_EVIDENCE,
+    ProposedOutcome.NEEDS_REVIEW,
+)
+
+BINARY_CONFUSION_DEFINITION = (
+    "Binary FP/FN are computed over completed cases where expected_outcome and "
+    "actual_outcome are in {'pass', 'fail'}: positive='fail' (non-compliant), "
+    "negative='pass' (compliant). False positive = expected 'pass' & actual 'fail'; "
+    "false negative = expected 'fail' & actual 'pass'. See confusion_matrix for all four classes."
+)
+
+_SCHEMA_FAILURE_ERROR_CODES = frozenset(
+    {
+        "empty_output",
+        "malformed_json",
+        "schema_validation_failed",
+        "invalid_evidence_ref",
+    }
+)
 
 CSV_COLUMNS = (
     "case_id",
@@ -46,9 +86,39 @@ CSV_COLUMNS = (
     "description",
 )
 
+BATCH2_CSV_COLUMNS = (
+    "run_id",
+    "evaluation_mode",
+    "split",
+    "case_id",
+    "scene_id",
+    "outlet_id",
+    "rule_id",
+    "evidence_image_ids",
+    "reference_image_id",
+    "expected_outcome",
+    "processing_status",
+    "actual_outcome",
+    "result_category",
+    "outcome_match",
+    "error_code",
+    "retryable",
+    "latency_ms",
+    "quality_warning_codes",
+    "bounding_region_count",
+    "finding_id",
+    "annotation_status",
+    "observation",
+)
+
+
+# ---------------------------------------------------------------------------
+# Batch 1 Models & Runner (preserved for full backward compatibility)
+# ---------------------------------------------------------------------------
+
 
 class EvaluationCase(BaseModel):
-    """Single labeled evaluation case from `manifest.json`."""
+    """Single labeled evaluation case from Batch 1 `manifest.json`."""
 
     case_id: str = Field(min_length=1)
     image: str = Field(min_length=1)
@@ -68,7 +138,7 @@ class EvaluationManifest(BaseModel):
 
 
 class CaseEvaluationResult(BaseModel):
-    """Recorded outcome and error classification for one evaluation image."""
+    """Recorded outcome and error classification for one Batch 1 image."""
 
     case_id: str
     image: str
@@ -83,7 +153,7 @@ class CaseEvaluationResult(BaseModel):
 
 
 class EvaluationSummary(BaseModel):
-    """Aggregate metrics separating API/input errors from model predictions."""
+    """Aggregate Batch 1 metrics separating API/input errors from predictions."""
 
     total_cases: int
     completed_cases: int
@@ -97,7 +167,7 @@ class EvaluationSummary(BaseModel):
 
 
 class EvaluationReport(BaseModel):
-    """Full JSON-serializable batch evaluation report."""
+    """Full JSON-serializable Batch 1 evaluation report."""
 
     generated_at: str
     model: str
@@ -108,7 +178,7 @@ class EvaluationReport(BaseModel):
 
 
 def load_manifest(manifest_path: Path) -> EvaluationManifest:
-    """Load and validate the counter-photo evaluation manifest."""
+    """Load and validate the Batch 1 counter-photo evaluation manifest."""
     raw_text = manifest_path.read_text(encoding="utf-8")
     return EvaluationManifest.model_validate_json(raw_text)
 
@@ -257,7 +327,7 @@ def run_evaluation(
     analyzer: VisionAnalyzer | None = None,
     model_name: str | None = None,
 ) -> EvaluationReport:
-    """Evaluate all cases in the manifest and return a structured report."""
+    """Evaluate all cases in the Batch 1 manifest and return a structured report."""
     resolved_manifest = manifest_path or (photos_dir / "manifest.json")
     manifest = load_manifest(resolved_manifest)
     active_analyzer = analyzer or GeminiVisionAnalyzer()
@@ -287,7 +357,7 @@ def run_evaluation(
 
 
 def write_reports(report: EvaluationReport, output_dir: Path) -> tuple[Path, Path]:
-    """Persist evaluation results as JSON and CSV reports."""
+    """Persist Batch 1 evaluation results as JSON and CSV reports."""
     output_dir.mkdir(parents=True, exist_ok=True)
     json_path = output_dir / "evaluation_report.json"
     csv_path = output_dir / "evaluation_report.csv"
@@ -320,16 +390,1052 @@ def write_reports(report: EvaluationReport, output_dir: Path) -> tuple[Path, Pat
     return json_path, csv_path
 
 
+# ---------------------------------------------------------------------------
+# Batch 2 Pilot Manifest, Preflight, Metrics & Runner
+# ---------------------------------------------------------------------------
+
+
+def _require_non_blank_str(value: str, field_name: str) -> str:
+    if not value.strip():
+        raise ValueError(f"{field_name} must not be blank")
+    return value
+
+
+class AnnotatorRecord(BaseModel):
+    """Single independent human annotator record for held-out review."""
+
+    annotator_id: str | None = None
+    label: ProposedOutcome | None = None
+    status: Literal["pending", "submitted"] = "pending"
+    notes: str | None = None
+
+
+class Batch2Annotation(BaseModel):
+    """Annotation and optional dual-annotator reconciliation metadata."""
+
+    expected_outcome: ProposedOutcome
+    supporting_evidence: str = Field(min_length=1)
+    known_visual_limitations: str = Field(min_length=1)
+    annotation_source: str = Field(min_length=1)
+    annotator_1: AnnotatorRecord | None = None
+    annotator_2: AnnotatorRecord | None = None
+    agreement: Literal["agree", "disagree", "pending"] | None = None
+    reconciliation_decision: ProposedOutcome | None = None
+    reconciliation_rationale: str | None = None
+
+    @model_validator(mode="after")
+    def validate_non_blank_text_fields(self) -> "Batch2Annotation":
+        _require_non_blank_str(self.supporting_evidence, "supporting_evidence")
+        _require_non_blank_str(self.known_visual_limitations, "known_visual_limitations")
+        _require_non_blank_str(self.annotation_source, "annotation_source")
+        return self
+
+
+class Batch2ImageRecord(BaseModel):
+    """Cataloged Batch 2 dataset image with provenance and annotation metadata."""
+
+    image_id: str = Field(min_length=1)
+    filename: str = Field(min_length=1)
+    scene_id: str = Field(min_length=1)
+    outlet_id: str = Field(min_length=1)
+    rule_id: str = Field(min_length=1)
+    expected_outcome: ProposedOutcome
+    split: SplitName
+    provenance: str = Field(min_length=1)
+    license: str = Field(min_length=1)
+    image_type: Literal["real", "staged", "synthetic"]
+    annotation_status: Literal["annotated_single", "reconciled", "pending"]
+    reference_image_id: str | None = None
+    related_image_ids: list[str] = Field(default_factory=list)
+    scenario_tags: list[str] = Field(default_factory=list)
+    annotation: Batch2Annotation
+
+    @model_validator(mode="after")
+    def validate_image_record(self) -> "Batch2ImageRecord":
+        _require_non_blank_str(self.provenance, "provenance")
+        _require_non_blank_str(self.license, "license")
+        expected_prefix = f"{self.split}/"
+        if not self.filename.replace("\\", "/").startswith(expected_prefix):
+            raise ValueError(
+                f"Image '{self.image_id}' in split '{self.split}' must live under '{expected_prefix}'"
+            )
+        if self.annotation.expected_outcome != self.expected_outcome:
+            raise ValueError(
+                f"Image '{self.image_id}' expected_outcome differs from annotation.expected_outcome"
+            )
+        _validate_held_out_annotation_fields(
+            entity_label=f"image '{self.image_id}'",
+            split=self.split,
+            annotation_status=self.annotation_status,
+            expected_outcome=self.expected_outcome,
+            annotation=self.annotation,
+        )
+        return self
+
+
+class Batch2ReferenceImage(BaseModel):
+    """Cataloged approved reference image for comparison test cases."""
+
+    reference_image_id: str = Field(min_length=1)
+    filename: str = Field(min_length=1)
+    scene_id: str = Field(min_length=1)
+    outlet_id: str = Field(min_length=1)
+    split: SplitName
+    provenance: str = Field(min_length=1)
+    license: str = Field(min_length=1)
+    image_type: Literal["real", "staged", "synthetic"]
+
+    @model_validator(mode="after")
+    def validate_reference_record(self) -> "Batch2ReferenceImage":
+        _require_non_blank_str(self.provenance, "provenance")
+        _require_non_blank_str(self.license, "license")
+        expected_prefix = f"{self.split}/"
+        if not self.filename.replace("\\", "/").startswith(expected_prefix):
+            raise ValueError(
+                f"Reference image '{self.reference_image_id}' in split '{self.split}' must live under '{expected_prefix}'"
+            )
+        return self
+
+
+class Batch2EvaluationCase(BaseModel):
+    """Single rule-level Batch 2 evaluation job definition."""
+
+    case_id: str = Field(min_length=1)
+    split: SplitName
+    scene_id: str = Field(min_length=1)
+    outlet_id: str = Field(min_length=1)
+    rule_id: str = Field(min_length=1)
+    rule_version: str = Field(default="1.0", min_length=1)
+    rule_category: str = Field(min_length=1)
+    rule_criterion: str = Field(min_length=1)
+    required_view: str = Field(min_length=1)
+    na_eligible: bool = False
+    evidence_image_ids: list[str] = Field(default_factory=list)
+    reference_image_id: str | None = None
+    reference_image_required: bool = False
+    expected_outcome: ProposedOutcome
+    scenario_tags: list[str] = Field(default_factory=list)
+    annotation_status: Literal["annotated_single", "reconciled", "pending"]
+    annotation: Batch2Annotation
+
+    @model_validator(mode="after")
+    def validate_case_record(self) -> "Batch2EvaluationCase":
+        if self.annotation.expected_outcome != self.expected_outcome:
+            raise ValueError(
+                f"Case '{self.case_id}' expected_outcome differs from annotation.expected_outcome"
+            )
+        _validate_held_out_annotation_fields(
+            entity_label=f"case '{self.case_id}'",
+            split=self.split,
+            annotation_status=self.annotation_status,
+            expected_outcome=self.expected_outcome,
+            annotation=self.annotation,
+        )
+        return self
+
+
+class MissingAssetGap(BaseModel):
+    """Explicitly tracked uncollected asset gap relative to 60-100 release target."""
+
+    rule_id: str = Field(min_length=1)
+    split: SplitName
+    needed_count: int = Field(ge=0)
+    required_scenarios: list[str] = Field(default_factory=list)
+    annotation_status: str = "missing"
+    status: str = "missing"
+
+
+def _validate_held_out_annotation_fields(
+    *,
+    entity_label: str,
+    split: SplitName,
+    annotation_status: str,
+    expected_outcome: ProposedOutcome,
+    annotation: Batch2Annotation,
+) -> None:
+    if split != "held_out":
+        return
+    if annotation_status == "pending":
+        return
+    if annotation_status != "reconciled":
+        raise ValueError(
+            f"Held-out {entity_label} must be 'pending' or 'reconciled', got '{annotation_status}'"
+        )
+    if annotation.annotator_1 is None or annotation.annotator_2 is None:
+        raise ValueError(
+            f"Reconciled held-out {entity_label} requires annotator_1 and annotator_2"
+        )
+    if (
+        not annotation.annotator_1.annotator_id
+        or not annotation.annotator_1.annotator_id.strip()
+        or annotation.annotator_1.label is None
+        or annotation.annotator_1.status != "submitted"
+    ):
+        raise ValueError(
+            f"Reconciled held-out {entity_label} requires submitted annotator_1 label and ID"
+        )
+    if (
+        not annotation.annotator_2.annotator_id
+        or not annotation.annotator_2.annotator_id.strip()
+        or annotation.annotator_2.label is None
+        or annotation.annotator_2.status != "submitted"
+    ):
+        raise ValueError(
+            f"Reconciled held-out {entity_label} requires submitted annotator_2 label and ID"
+        )
+    if annotation.annotator_1.annotator_id == annotation.annotator_2.annotator_id:
+        raise ValueError(
+            f"Reconciled held-out {entity_label} requires two distinct independent annotators"
+        )
+    if annotation.agreement not in {"agree", "disagree"}:
+        raise ValueError(
+            f"Reconciled held-out {entity_label} requires explicit agreement ('agree' or 'disagree')"
+        )
+    if annotation.reconciliation_decision != expected_outcome:
+        raise ValueError(
+            f"Reconciled held-out {entity_label} reconciliation_decision must match expected_outcome"
+        )
+    if (
+        not annotation.reconciliation_rationale
+        or not annotation.reconciliation_rationale.strip()
+    ):
+        raise ValueError(
+            f"Reconciled held-out {entity_label} requires a non-blank reconciliation_rationale"
+        )
+
+
+class Batch2Manifest(BaseModel):
+    """Canonical Batch 2 pilot evaluation manifest with split/scene isolation invariants."""
+
+    dataset_version: str = Field(min_length=1)
+    dataset_status: Literal["incomplete", "complete"] = "incomplete"
+    target_image_count_min: int = Field(default=60, ge=1)
+    target_image_count_max: int = Field(default=100, ge=1)
+    present_image_count: int = Field(default=0, ge=0)
+    description: str = ""
+    canonical_rules: list[str] = Field(default_factory=list)
+    images: list[Batch2ImageRecord] = Field(default_factory=list)
+    reference_images: list[Batch2ReferenceImage] = Field(default_factory=list)
+    test_cases: list[Batch2EvaluationCase] = Field(default_factory=list)
+    missing_assets: list[MissingAssetGap] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_split_isolation_and_references(self) -> "Batch2Manifest":
+        if self.present_image_count != len(self.images):
+            raise ValueError(
+                f"present_image_count ({self.present_image_count}) does not match images length ({len(self.images)})"
+            )
+
+        images_by_id: dict[str, Batch2ImageRecord] = {}
+        dev_scenes: set[str] = set()
+        held_out_scenes: set[str] = set()
+        dev_outlets: set[str] = set()
+        held_out_outlets: set[str] = set()
+
+        for img in self.images:
+            if img.image_id in images_by_id:
+                raise ValueError(f"Duplicate image_id in manifest: {img.image_id}")
+            images_by_id[img.image_id] = img
+            if img.split == "dev":
+                dev_scenes.add(img.scene_id)
+                dev_outlets.add(img.outlet_id)
+            else:
+                held_out_scenes.add(img.scene_id)
+                held_out_outlets.add(img.outlet_id)
+
+        refs_by_id: dict[str, Batch2ReferenceImage] = {}
+        for ref in self.reference_images:
+            if ref.reference_image_id in refs_by_id:
+                raise ValueError(
+                    f"Duplicate reference_image_id in manifest: {ref.reference_image_id}"
+                )
+            refs_by_id[ref.reference_image_id] = ref
+            if ref.split == "dev":
+                dev_scenes.add(ref.scene_id)
+                dev_outlets.add(ref.outlet_id)
+            else:
+                held_out_scenes.add(ref.scene_id)
+                held_out_outlets.add(ref.outlet_id)
+
+        seen_case_ids: set[str] = set()
+        for case in self.test_cases:
+            if case.case_id in seen_case_ids:
+                raise ValueError(f"Duplicate case_id in manifest: {case.case_id}")
+            seen_case_ids.add(case.case_id)
+            if case.split == "dev":
+                dev_scenes.add(case.scene_id)
+                dev_outlets.add(case.outlet_id)
+            else:
+                held_out_scenes.add(case.scene_id)
+                held_out_outlets.add(case.outlet_id)
+
+            for image_id in case.evidence_image_ids:
+                img = images_by_id.get(image_id)
+                if img is None:
+                    raise ValueError(
+                        f"Case '{case.case_id}' references unknown evidence_image_id '{image_id}'"
+                    )
+                if img.split != case.split:
+                    raise ValueError(
+                        f"Case '{case.case_id}' ({case.split}) cannot reference image '{image_id}' from split '{img.split}'"
+                    )
+            if case.reference_image_id is not None:
+                ref = refs_by_id.get(case.reference_image_id)
+                if ref is None:
+                    raise ValueError(
+                        f"Case '{case.case_id}' references unknown reference_image_id '{case.reference_image_id}'"
+                    )
+                if ref.split != case.split:
+                    raise ValueError(
+                        f"Case '{case.case_id}' ({case.split}) cannot reference reference_image '{case.reference_image_id}' from split '{ref.split}'"
+                    )
+
+        overlapping_scenes = dev_scenes & held_out_scenes
+        if overlapping_scenes:
+            raise ValueError(
+                f"Scene leakage detected between dev and held_out: {sorted(overlapping_scenes)}"
+            )
+        overlapping_outlets = dev_outlets & held_out_outlets
+        if overlapping_outlets:
+            raise ValueError(
+                f"Outlet leakage detected between dev and held_out: {sorted(overlapping_outlets)}"
+            )
+        return self
+
+
+class TokenUsageSummary(BaseModel):
+    """Aggregated token usage telemetry when returned by provider responses."""
+
+    total_input_tokens: int | None = None
+    total_output_tokens: int | None = None
+    total_tokens: int | None = None
+    cases_with_token_usage: int = 0
+
+
+class CostTelemetrySummary(BaseModel):
+    """Explicit cost telemetry placeholder when pricing telemetry is not returned."""
+
+    estimated_cost_usd: float | None = None
+    status: Literal["available", "unavailable"] = "unavailable"
+
+
+class Batch2CaseResult(BaseModel):
+    """Detailed evaluation outcome record for a single Batch 2 rule job."""
+
+    case_id: str
+    split: SplitName
+    scene_id: str
+    outlet_id: str
+    rule_id: str
+    evidence_image_ids: list[str]
+    reference_image_id: str | None = None
+    expected_outcome: ProposedOutcome
+    finding_id: str | None = None
+    processing_status: str | None = None
+    actual_outcome: ProposedOutcome | None = None
+    result_category: ResultCategory
+    outcome_match: bool | None = None
+    error_code: str | None = None
+    retryable: bool | None = None
+    latency_ms: int | None = None
+    quality_warning_codes: list[str] = Field(default_factory=list)
+    bounding_region_count: int = 0
+    observation: str
+    annotation_status: str
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    estimated_cost_usd: float | None = None
+
+
+class Batch2MetricsSummary(BaseModel):
+    """Complete Batch 2 evaluation metrics with 4-class confusion matrix and errors."""
+
+    total_cases: int
+    completed_cases: int
+    correct_predictions: int
+    incorrect_predictions: int
+    exact_match_accuracy: float | None = None
+    exact_match_accuracy_percent: float | None = None
+    binary_definition: str = BINARY_CONFUSION_DEFINITION
+    false_positives: int
+    false_negatives: int
+    insufficient_evidence_rate: float | None = None
+    needs_review_rate: float | None = None
+    schema_validation_success_rate: float | None = None
+    provider_failure_count: int
+    provider_failure_rate: float | None = None
+    processing_error_count: int
+    input_error_count: int
+    avg_latency_ms: float | None = None
+    median_latency_ms: float | None = None
+    token_usage: TokenUsageSummary
+    cost_telemetry: CostTelemetrySummary
+    confusion_matrix: dict[str, dict[str, int]]
+
+
+class Batch2SplitReport(BaseModel):
+    """Metrics and case results isolated to a single split (`dev` or `held_out`)."""
+
+    split: SplitName
+    overall: Batch2MetricsSummary
+    per_rule: dict[str, Batch2MetricsSummary]
+    results: list[Batch2CaseResult]
+
+
+class Batch2EvaluationReport(BaseModel):
+    """Top-level Batch 2 evaluation report keeping dev and held_out metrics separate."""
+
+    run_id: str
+    evaluation_mode: Literal["offline_mocked", "live_gemini"]
+    evaluation_timestamp: str
+    dataset_version: str
+    dataset_status: Literal["incomplete", "complete"]
+    split: SplitSelector
+    model_name: str
+    prompt_version: str
+    dataset_dir: str
+    manifest_path: str
+    splits: dict[SplitName, Batch2SplitReport]
+
+
+def load_batch2_manifest(manifest_path: Path) -> Batch2Manifest:
+    """Load and validate a Batch 2 pilot dataset manifest."""
+    raw_text = manifest_path.read_text(encoding="utf-8")
+    return Batch2Manifest.model_validate_json(raw_text)
+
+
+def _selected_splits(split: SplitSelector) -> tuple[SplitName, ...]:
+    if split == "all":
+        return ("dev", "held_out")
+    return (split,)
+
+
+def _resolve_safe_dataset_file(dataset_dir: Path, relative_path: str) -> Path:
+    root = dataset_dir.resolve()
+    candidate = (root / relative_path).resolve()
+    if not candidate.is_relative_to(root):
+        raise ValueError(f"Asset path resolves outside dataset directory: {relative_path}")
+    return candidate
+
+
+def validate_batch2_dataset(
+    manifest: Batch2Manifest,
+    *,
+    dataset_dir: Path,
+    split: SplitSelector,
+    settings: Settings | None = None,
+    require_live_ready: bool = False,
+) -> list[str]:
+    """Run preflight validation on split coverage, annotations, formats, and bounds."""
+    resolved_settings = settings or get_settings()
+    errors: list[str] = []
+    images_by_id = {img.image_id: img for img in manifest.images}
+    refs_by_id = {ref.reference_image_id: ref for ref in manifest.reference_images}
+    target_splits = _selected_splits(split)
+
+    for split_name in target_splits:
+        split_cases = [c for c in manifest.test_cases if c.split == split_name]
+        if not split_cases:
+            errors.append(
+                f"Split '{split_name}' has 0 test cases in manifest (dataset_status={manifest.dataset_status})."
+            )
+            continue
+
+        if split_name == "held_out":
+            pending_cases = [
+                c.case_id for c in split_cases if c.annotation_status != "reconciled"
+            ]
+            if pending_cases:
+                errors.append(
+                    f"Held-out cases pending independent dual-annotator reconciliation: {pending_cases}"
+                )
+
+        referenced_img_ids = {
+            img_id for case in split_cases for img_id in case.evidence_image_ids
+        }
+        referenced_ref_ids = {
+            case.reference_image_id
+            for case in split_cases
+            if case.reference_image_id is not None
+        }
+
+        for img_id in sorted(referenced_img_ids):
+            record = images_by_id[img_id]
+            try:
+                file_path = _resolve_safe_dataset_file(dataset_dir, record.filename)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            if not file_path.is_file():
+                errors.append(f"Missing image file for '{img_id}': {record.filename}")
+                continue
+            raw_bytes = file_path.read_bytes()
+            if not raw_bytes:
+                errors.append(f"Empty image file for '{img_id}': {record.filename}")
+                continue
+            try:
+                validate_image_bytes(
+                    raw_bytes,
+                    declared_media_type=None,
+                    max_upload_bytes=resolved_settings.max_upload_bytes,
+                    max_image_pixels=resolved_settings.max_image_pixels,
+                )
+            except ImageValidationError as exc:
+                errors.append(f"Invalid image '{img_id}' ({record.filename}): {exc.detail}")
+
+        for ref_id in sorted(referenced_ref_ids):
+            ref_record = refs_by_id[ref_id]
+            try:
+                ref_path = _resolve_safe_dataset_file(dataset_dir, ref_record.filename)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            if not ref_path.is_file():
+                errors.append(
+                    f"Missing reference image file for '{ref_id}': {ref_record.filename}"
+                )
+                continue
+            raw_bytes = ref_path.read_bytes()
+            if not raw_bytes:
+                errors.append(
+                    f"Empty reference image file for '{ref_id}': {ref_record.filename}"
+                )
+                continue
+            try:
+                validate_image_bytes(
+                    raw_bytes,
+                    declared_media_type=None,
+                    max_upload_bytes=resolved_settings.max_upload_bytes,
+                    max_image_pixels=resolved_settings.max_image_pixels,
+                )
+            except ImageValidationError as exc:
+                errors.append(
+                    f"Invalid reference image '{ref_id}' ({ref_record.filename}): {exc.detail}"
+                )
+
+    if require_live_ready:
+        key = resolved_settings.gemini_api_key
+        if not isinstance(key, str) or not key.strip():
+            errors.append(
+                "AUDITRA_GEMINI_API_KEY must be configured in backend/.env for live evaluation."
+            )
+
+    return errors
+
+
+def _load_image_payload(
+    *,
+    dataset_dir: Path,
+    relative_path: str,
+    settings: Settings,
+) -> tuple[bytes, AllowedMediaType]:
+    file_path = _resolve_safe_dataset_file(dataset_dir, relative_path)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"Asset file not found: {relative_path}")
+    raw_bytes = file_path.read_bytes()
+    if not raw_bytes:
+        raise ValueError(f"Asset file is empty: {relative_path}")
+    validated = validate_image_bytes(
+        raw_bytes,
+        declared_media_type=None,
+        max_upload_bytes=settings.max_upload_bytes,
+        max_image_pixels=settings.max_image_pixels,
+    )
+    return validated.image_bytes, validated.media_type
+
+
+def _extract_optional_token_usage(
+    result: AnalysisJobResult,
+) -> tuple[int | None, int | None, int | None, float | None]:
+    usage = getattr(result, "token_usage", None)
+    if isinstance(usage, dict):
+        return (
+            usage.get("input_tokens"),
+            usage.get("output_tokens"),
+            usage.get("total_tokens"),
+            usage.get("estimated_cost_usd"),
+        )
+    return None, None, None, None
+
+
+def _evaluate_batch2_case(
+    *,
+    case: Batch2EvaluationCase,
+    manifest: Batch2Manifest,
+    dataset_dir: Path,
+    service: VisionAnalysisService,
+    settings: Settings,
+    prompt_version: str,
+    model_name: str | None,
+) -> Batch2CaseResult:
+    images_by_id = {img.image_id: img for img in manifest.images}
+    refs_by_id = {ref.reference_image_id: ref for ref in manifest.reference_images}
+
+    evidence_items: list[EvidenceInput] = []
+    try:
+        for idx, img_id in enumerate(case.evidence_image_ids, start=1):
+            img_rec = images_by_id[img_id]
+            image_bytes, media_type = _load_image_payload(
+                dataset_dir=dataset_dir,
+                relative_path=img_rec.filename,
+                settings=settings,
+            )
+            evidence_id = (
+                f"ev_{case.case_id}_{idx}_{img_id}"
+                if len(case.evidence_image_ids) > 1
+                else img_id
+            )
+            evidence_items.append(
+                EvidenceInput(
+                    evidence_id=evidence_id,
+                    image_bytes=image_bytes,
+                    media_type=media_type,
+                )
+            )
+
+        reference_input: ReferenceImageInput | None = None
+        if case.reference_image_id is not None:
+            ref_rec = refs_by_id[case.reference_image_id]
+            ref_bytes, ref_media = _load_image_payload(
+                dataset_dir=dataset_dir,
+                relative_path=ref_rec.filename,
+                settings=settings,
+            )
+            reference_input = ReferenceImageInput(
+                reference_image_id=case.reference_image_id,
+                image_bytes=ref_bytes,
+                media_type=ref_media,
+            )
+    except (FileNotFoundError, ValueError, ImageValidationError) as exc:
+        return Batch2CaseResult(
+            case_id=case.case_id,
+            split=case.split,
+            scene_id=case.scene_id,
+            outlet_id=case.outlet_id,
+            rule_id=case.rule_id,
+            evidence_image_ids=list(case.evidence_image_ids),
+            reference_image_id=case.reference_image_id,
+            expected_outcome=case.expected_outcome,
+            result_category="input_error",
+            observation=str(getattr(exc, "detail", exc)),
+            annotation_status=case.annotation_status,
+        )
+
+    job = AnalysisJobInput(
+        job_id=f"eval_job_{case.case_id}",
+        audit_id=f"eval_audit_{case.scene_id}",
+        submission_id=f"eval_sub_{case.case_id}",
+        submission_version=1,
+        rule_id=case.rule_id,
+        rule_version=case.rule_version,
+        rule_category=case.rule_category,
+        rule_criterion=case.rule_criterion,
+        required_view=case.required_view,
+        na_eligible=case.na_eligible,
+        evidence_items=evidence_items,
+        reference_image=reference_input,
+        reference_image_required=case.reference_image_required,
+        prompt_version=prompt_version,
+        model_name=model_name,
+    )
+
+    result = service.analyze_job(job)
+    finding = result.finding
+    in_tok, out_tok, tot_tok, cost_usd = _extract_optional_token_usage(result)
+    warning_codes = [w.code.value for w in finding.quality_warnings]
+
+    if finding.processing_status == ProcessingStatus.COMPLETED:
+        is_correct = finding.proposed_outcome == case.expected_outcome
+        return Batch2CaseResult(
+            case_id=case.case_id,
+            split=case.split,
+            scene_id=case.scene_id,
+            outlet_id=case.outlet_id,
+            rule_id=case.rule_id,
+            evidence_image_ids=list(case.evidence_image_ids),
+            reference_image_id=case.reference_image_id,
+            expected_outcome=case.expected_outcome,
+            finding_id=finding.finding_id,
+            processing_status=finding.processing_status.value,
+            actual_outcome=finding.proposed_outcome,
+            result_category="correct_prediction" if is_correct else "incorrect_prediction",
+            outcome_match=is_correct,
+            error_code=result.error_code,
+            retryable=result.retryable,
+            latency_ms=result.latency_ms,
+            quality_warning_codes=warning_codes,
+            bounding_region_count=len(finding.bounding_regions),
+            observation=finding.observation,
+            annotation_status=case.annotation_status,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            total_tokens=tot_tok,
+            estimated_cost_usd=cost_usd,
+        )
+
+    category: ResultCategory = (
+        "provider_error"
+        if finding.processing_status == ProcessingStatus.PROVIDER_UNAVAILABLE
+        else "processing_error"
+    )
+    return Batch2CaseResult(
+        case_id=case.case_id,
+        split=case.split,
+        scene_id=case.scene_id,
+        outlet_id=case.outlet_id,
+        rule_id=case.rule_id,
+        evidence_image_ids=list(case.evidence_image_ids),
+        reference_image_id=case.reference_image_id,
+        expected_outcome=case.expected_outcome,
+        finding_id=finding.finding_id,
+        processing_status=finding.processing_status.value,
+        actual_outcome=None,
+        result_category=category,
+        outcome_match=None,
+        error_code=result.error_code,
+        retryable=result.retryable,
+        latency_ms=result.latency_ms,
+        quality_warning_codes=warning_codes,
+        bounding_region_count=len(finding.bounding_regions),
+        observation=finding.observation,
+        annotation_status=case.annotation_status,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        total_tokens=tot_tok,
+        estimated_cost_usd=cost_usd,
+    )
+
+
+def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSummary:
+    total_cases = len(results)
+    completed = [
+        item
+        for item in results
+        if item.processing_status == ProcessingStatus.COMPLETED.value
+    ]
+    completed_cases = len(completed)
+    correct_predictions = sum(
+        1 for item in results if item.result_category == "correct_prediction"
+    )
+    incorrect_predictions = sum(
+        1 for item in results if item.result_category == "incorrect_prediction"
+    )
+    provider_failure_count = sum(
+        1 for item in results if item.result_category == "provider_error"
+    )
+    processing_error_count = sum(
+        1 for item in results if item.result_category == "processing_error"
+    )
+    input_error_count = sum(
+        1 for item in results if item.result_category == "input_error"
+    )
+
+    exact_match_accuracy = (
+        round(correct_predictions / completed_cases, 4) if completed_cases > 0 else None
+    )
+    exact_match_accuracy_percent = (
+        round(exact_match_accuracy * 100, 2)
+        if exact_match_accuracy is not None
+        else None
+    )
+
+    matrix: dict[str, dict[str, int]] = {
+        expected.value: {actual.value: 0 for actual in OUTCOME_ORDER}
+        for expected in OUTCOME_ORDER
+    }
+    false_positives = 0
+    false_negatives = 0
+    insufficient_count = 0
+    needs_review_count = 0
+
+    for item in completed:
+        if item.actual_outcome is None:
+            continue
+        matrix[item.expected_outcome.value][item.actual_outcome.value] += 1
+        if (
+            item.expected_outcome == ProposedOutcome.PASS
+            and item.actual_outcome == ProposedOutcome.FAIL
+        ):
+            false_positives += 1
+        elif (
+            item.expected_outcome == ProposedOutcome.FAIL
+            and item.actual_outcome == ProposedOutcome.PASS
+        ):
+            false_negatives += 1
+        if item.actual_outcome == ProposedOutcome.INSUFFICIENT_EVIDENCE:
+            insufficient_count += 1
+        if item.actual_outcome == ProposedOutcome.NEEDS_REVIEW:
+            needs_review_count += 1
+
+    insufficient_evidence_rate = (
+        round(insufficient_count / completed_cases, 4) if completed_cases > 0 else None
+    )
+    needs_review_rate = (
+        round(needs_review_count / completed_cases, 4) if completed_cases > 0 else None
+    )
+
+    schema_checked = [
+        item
+        for item in results
+        if item.result_category in {"correct_prediction", "incorrect_prediction"}
+        or item.error_code in _SCHEMA_FAILURE_ERROR_CODES
+    ]
+    schema_failures = sum(
+        1 for item in schema_checked if item.error_code in _SCHEMA_FAILURE_ERROR_CODES
+    )
+    schema_validation_success_rate = (
+        round((len(schema_checked) - schema_failures) / len(schema_checked), 4)
+        if schema_checked
+        else None
+    )
+
+    provider_failure_rate = (
+        round(provider_failure_count / total_cases, 4) if total_cases > 0 else None
+    )
+
+    latencies = [item.latency_ms for item in results if item.latency_ms is not None]
+    avg_latency_ms = round(sum(latencies) / len(latencies), 2) if latencies else None
+    median_latency_ms = (
+        round(float(statistics.median(latencies)), 2) if latencies else None
+    )
+
+    token_items = [item for item in results if item.total_tokens is not None]
+    if token_items:
+        token_usage = TokenUsageSummary(
+            total_input_tokens=sum(item.input_tokens or 0 for item in token_items),
+            total_output_tokens=sum(item.output_tokens or 0 for item in token_items),
+            total_tokens=sum(item.total_tokens or 0 for item in token_items),
+            cases_with_token_usage=len(token_items),
+        )
+    else:
+        token_usage = TokenUsageSummary()
+
+    cost_items = [item.estimated_cost_usd for item in results if item.estimated_cost_usd is not None]
+    cost_telemetry = (
+        CostTelemetrySummary(
+            estimated_cost_usd=round(sum(cost_items), 6),
+            status="available",
+        )
+        if cost_items
+        else CostTelemetrySummary()
+    )
+
+    return Batch2MetricsSummary(
+        total_cases=total_cases,
+        completed_cases=completed_cases,
+        correct_predictions=correct_predictions,
+        incorrect_predictions=incorrect_predictions,
+        exact_match_accuracy=exact_match_accuracy,
+        exact_match_accuracy_percent=exact_match_accuracy_percent,
+        false_positives=false_positives,
+        false_negatives=false_negatives,
+        insufficient_evidence_rate=insufficient_evidence_rate,
+        needs_review_rate=needs_review_rate,
+        schema_validation_success_rate=schema_validation_success_rate,
+        provider_failure_count=provider_failure_count,
+        provider_failure_rate=provider_failure_rate,
+        processing_error_count=processing_error_count,
+        input_error_count=input_error_count,
+        avg_latency_ms=avg_latency_ms,
+        median_latency_ms=median_latency_ms,
+        token_usage=token_usage,
+        cost_telemetry=cost_telemetry,
+        confusion_matrix=matrix,
+    )
+
+
+def _build_split_report(
+    split_name: SplitName, results: list[Batch2CaseResult]
+) -> Batch2SplitReport:
+    overall = _compute_batch2_metrics(results)
+    per_rule_results: dict[str, list[Batch2CaseResult]] = {}
+    for item in results:
+        per_rule_results.setdefault(item.rule_id, []).append(item)
+    per_rule = {
+        rule_id: _compute_batch2_metrics(rule_items)
+        for rule_id, rule_items in sorted(per_rule_results.items())
+    }
+    return Batch2SplitReport(
+        split=split_name,
+        overall=overall,
+        per_rule=per_rule,
+        results=results,
+    )
+
+
+def run_batch2_evaluation(
+    *,
+    dataset_dir: Path = DEFAULT_BATCH2_DATASET_DIR,
+    manifest_path: Path | None = None,
+    split: SplitSelector = "dev",
+    service: VisionAnalysisService | None = None,
+    analyzer: MultiRuleAnalyzerProtocol | None = None,
+    settings: Settings | None = None,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
+    model_name: str | None = None,
+    live: bool = False,
+    allow_unreviewed_held_out: bool = False,
+    run_id: str | None = None,
+) -> Batch2EvaluationReport:
+    """Execute Batch 2 dataset evaluation using VisionAnalysisService and isolated splits."""
+    resolved_settings = settings or get_settings()
+    resolved_manifest = manifest_path or (dataset_dir / "manifest.json")
+    manifest = load_batch2_manifest(resolved_manifest)
+
+    if service is None and analyzer is None and not live:
+        raise RuntimeError(
+            "Live Gemini evaluation requires explicit live=True / --live opt-in, "
+            "or an injected mocked service/analyzer for offline testing."
+        )
+
+    validation_errors = validate_batch2_dataset(
+        manifest,
+        dataset_dir=dataset_dir,
+        split=split,
+        settings=resolved_settings,
+        require_live_ready=live,
+    )
+    if allow_unreviewed_held_out:
+        validation_errors = [
+            err
+            for err in validation_errors
+            if not err.startswith("Held-out cases pending independent dual-annotator")
+        ]
+    if validation_errors:
+        raise ValueError("Dataset preflight failed: " + "; ".join(validation_errors))
+
+    active_service = service or VisionAnalysisService(
+        settings=resolved_settings,
+        analyzer=analyzer,
+    )
+    effective_model = (
+        model_name
+        or getattr(getattr(active_service, "_analyzer", None), "_model", None)
+        or resolved_settings.gemini_model
+    )
+    evaluation_mode: Literal["offline_mocked", "live_gemini"] = (
+        "live_gemini" if live and service is None and analyzer is None else "offline_mocked"
+    )
+
+    splits_out: dict[SplitName, Batch2SplitReport] = {}
+    for split_name in _selected_splits(split):
+        split_cases = [c for c in manifest.test_cases if c.split == split_name]
+        split_results = [
+            _evaluate_batch2_case(
+                case=case,
+                manifest=manifest,
+                dataset_dir=dataset_dir,
+                service=active_service,
+                settings=resolved_settings,
+                prompt_version=prompt_version,
+                model_name=effective_model,
+            )
+            for case in split_cases
+        ]
+        splits_out[split_name] = _build_split_report(split_name, split_results)
+
+    return Batch2EvaluationReport(
+        run_id=run_id or f"b2_eval_{uuid4().hex[:12]}",
+        evaluation_mode=evaluation_mode,
+        evaluation_timestamp=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        dataset_version=manifest.dataset_version,
+        dataset_status=manifest.dataset_status,
+        split=split,
+        model_name=effective_model,
+        prompt_version=prompt_version,
+        dataset_dir=str(dataset_dir),
+        manifest_path=str(resolved_manifest),
+        splits=splits_out,
+    )
+
+
+def write_batch2_reports(
+    report: Batch2EvaluationReport, output_dir: Path
+) -> tuple[Path, Path]:
+    """Persist Batch 2 evaluation results to evaluation_results.json and evaluation_results.csv."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    json_path = output_dir / "evaluation_results.json"
+    csv_path = output_dir / "evaluation_results.csv"
+
+    json_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(BATCH2_CSV_COLUMNS))
+        writer.writeheader()
+        for split_name in ("dev", "held_out"):
+            split_report = report.splits.get(split_name)
+            if split_report is None:
+                continue
+            for item in split_report.results:
+                writer.writerow(
+                    {
+                        "run_id": report.run_id,
+                        "evaluation_mode": report.evaluation_mode,
+                        "split": item.split,
+                        "case_id": item.case_id,
+                        "scene_id": item.scene_id,
+                        "outlet_id": item.outlet_id,
+                        "rule_id": item.rule_id,
+                        "evidence_image_ids": "|".join(item.evidence_image_ids),
+                        "reference_image_id": item.reference_image_id or "",
+                        "expected_outcome": item.expected_outcome.value,
+                        "processing_status": item.processing_status or "",
+                        "actual_outcome": (
+                            item.actual_outcome.value if item.actual_outcome else ""
+                        ),
+                        "result_category": item.result_category,
+                        "outcome_match": (
+                            "" if item.outcome_match is None else str(item.outcome_match)
+                        ),
+                        "error_code": item.error_code or "",
+                        "retryable": (
+                            "" if item.retryable is None else str(item.retryable)
+                        ),
+                        "latency_ms": (
+                            "" if item.latency_ms is None else str(item.latency_ms)
+                        ),
+                        "quality_warning_codes": "|".join(item.quality_warning_codes),
+                        "bounding_region_count": str(item.bounding_region_count),
+                        "finding_id": item.finding_id or "",
+                        "annotation_status": item.annotation_status,
+                        "observation": item.observation,
+                    }
+                )
+
+    return json_path, csv_path
+
+
+# ---------------------------------------------------------------------------
+# Unified CLI Entrypoint
+# ---------------------------------------------------------------------------
+
+
 def build_parser() -> argparse.ArgumentParser:
-    """Build argument parser for batch evaluation."""
+    """Build argument parser supporting both Batch 1 and Batch 2 evaluation."""
     parser = argparse.ArgumentParser(
-        description="Run four-photo batch evaluation with GeminiVisionAnalyzer."
+        description="Run Batch 1 counter-photo or Batch 2 multi-rule evaluation."
     )
     parser.add_argument(
         "--photos-dir",
         type=Path,
-        default=DEFAULT_PHOTOS_DIR,
-        help="Directory containing the four counter photos and manifest.json.",
+        default=None,
+        help=(
+            "Dataset directory for Batch 1 (defaults to evaluation/counter_photos) "
+            "or Batch 2 fallback when --dataset-dir is omitted."
+        ),
+    )
+    parser.add_argument(
+        "--dataset-dir",
+        type=Path,
+        default=None,
+        help="Batch 2 pilot dataset directory (enables Batch 2 multi-rule evaluation).",
+    )
+    parser.add_argument(
+        "--split",
+        choices=("dev", "held_out", "all"),
+        default=None,
+        help="Batch 2 dataset split to evaluate ('dev', 'held_out', or 'all').",
     )
     parser.add_argument(
         "--manifest",
@@ -340,22 +1446,40 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=DEFAULT_REPORTS_DIR,
-        help="Directory where evaluation_report.json and evaluation_report.csv are written.",
+        default=None,
+        help="Directory where JSON and CSV reports are written.",
+    )
+    parser.add_argument(
+        "--prompt-version",
+        type=str,
+        default=DEFAULT_PROMPT_VERSION,
+        help="Explicit Batch 2 prompt version.",
+    )
+    parser.add_argument(
+        "--model-name",
+        type=str,
+        default=None,
+        help="Optional model override for Batch 2 evaluation.",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Explicit opt-in flag required before sending live Gemini inference requests.",
+    )
+    parser.add_argument(
+        "--confirm-held-out",
+        action="store_true",
+        help="Explicit safeguard required before live evaluation against held_out.",
     )
     return parser
 
 
-def main(
-    argv: Sequence[str] | None = None,
-    *,
-    analyzer: VisionAnalyzer | None = None,
+def _run_batch1_cli(
+    args: argparse.Namespace, *, analyzer: VisionAnalyzer | None
 ) -> int:
-    """Execute batch evaluation, save JSON/CSV reports, and print a summary."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    photos_dir: Path = args.photos_dir
+    photos_dir: Path = args.photos_dir or DEFAULT_PHOTOS_DIR
     manifest_path: Path = args.manifest or (photos_dir / "manifest.json")
+    output_dir: Path = args.output_dir or DEFAULT_REPORTS_DIR
 
     if not manifest_path.is_file():
         print(f"Error: manifest file not found: {manifest_path}", file=sys.stderr)
@@ -366,7 +1490,7 @@ def main(
         manifest_path=manifest_path,
         analyzer=analyzer,
     )
-    json_path, csv_path = write_reports(report, args.output_dir)
+    json_path, csv_path = write_reports(report, output_dir)
 
     summary = report.summary
     accuracy_display = (
@@ -400,6 +1524,90 @@ def main(
         or summary.input_errors > 0
     )
     return 1 if has_execution_errors else 0
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    analyzer: Any | None = None,
+    service: VisionAnalysisService | None = None,
+) -> int:
+    """Execute Batch 1 or Batch 2 evaluation, write JSON/CSV reports, and summarize."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    is_batch2 = args.dataset_dir is not None or args.split is not None
+    if not is_batch2:
+        return _run_batch1_cli(args, analyzer=analyzer)
+
+    dataset_dir: Path = (
+        args.dataset_dir or args.photos_dir or DEFAULT_BATCH2_DATASET_DIR
+    )
+    split: SplitSelector = args.split or "dev"
+    manifest_path: Path = args.manifest or (dataset_dir / "manifest.json")
+    output_dir: Path = args.output_dir or (dataset_dir / "reports")
+
+    if not manifest_path.is_file():
+        print(f"Error: manifest file not found: {manifest_path}", file=sys.stderr)
+        return 1
+
+    if args.live and split in {"held_out", "all"} and not args.confirm_held_out:
+        print(
+            "Error: live held_out evaluation requires frozen prompt/model confirmation "
+            "(--confirm-held-out).",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        report = run_batch2_evaluation(
+            dataset_dir=dataset_dir,
+            manifest_path=manifest_path,
+            split=split,
+            service=service,
+            analyzer=analyzer,
+            prompt_version=args.prompt_version,
+            model_name=args.model_name,
+            live=bool(args.live),
+        )
+    except (RuntimeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    json_path, csv_path = write_batch2_reports(report, output_dir)
+
+    print(f"Run ID: {report.run_id} ({report.evaluation_mode})")
+    print(f"Dataset: {report.dataset_version} ({report.dataset_status}), split={report.split}")
+    print(f"Model: {report.model_name}, prompt_version={report.prompt_version}")
+
+    has_errors = False
+    for split_name in ("dev", "held_out"):
+        split_report = report.splits.get(split_name)
+        if split_report is None:
+            continue
+        overall = split_report.overall
+        acc = (
+            f"{overall.exact_match_accuracy_percent:.2f}% "
+            f"({overall.correct_predictions}/{overall.completed_cases})"
+            if overall.exact_match_accuracy_percent is not None
+            else "N/A (0 completed cases)"
+        )
+        print(
+            f"[{split_name}] total={overall.total_cases}, completed={overall.completed_cases}, "
+            f"accuracy={acc}, fp={overall.false_positives}, fn={overall.false_negatives}, "
+            f"provider_failures={overall.provider_failure_count}, "
+            f"processing_errors={overall.processing_error_count}, input_errors={overall.input_error_count}"
+        )
+        if (
+            overall.provider_failure_count > 0
+            or overall.processing_error_count > 0
+            or overall.input_error_count > 0
+        ):
+            has_errors = True
+
+    print(f"JSON report: {json_path}")
+    print(f"CSV report: {csv_path}")
+    return 1 if has_errors else 0
 
 
 if __name__ == "__main__":
