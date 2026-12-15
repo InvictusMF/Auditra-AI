@@ -1,0 +1,18 @@
+{
+  "decision_id": "dec_77c8d9e0f1a20001",
+  "audit_id": "aud_2026_12_voltra_s17_b2",
+  "rule_id": "rule_counter_unobstructed",
+  "submission_id": "sub_01ab23cd45ef",
+  "submission_version": 1,
+  "finding_id": "fnd_88a1c2d3e4f50123",
+  "decision_type": "override_ai",
+  "final_outcome": "pass",
+  "reason": "Visible boxes sit behind the service partition outside the customer approach lane.",
+  "linked_evidence_ids": [
+    "ev_805f2a58a5814b14"
+  ],
+  "decided_by": "usr_auditor_01",
+  "decided_by_name": "Rohan Kulkarni",
+  "decided_at": "2026-12-14T18:45:00Z",
+  "is_current": true
+}

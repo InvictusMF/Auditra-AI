@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "OUTLET_HAS_ACTIVE_WORK",
+    "message": "Outlet cannot be archived while audits remain incomplete.",
+    "details": null,
+    "request_id": "req_7c1d2e3f4a5b"
+  },
+  "detail": "Outlet cannot be archived while audits remain incomplete."
+}

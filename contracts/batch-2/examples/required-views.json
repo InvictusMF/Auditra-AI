@@ -1,0 +1,49 @@
+{
+  "audit_id": "aud_2026_12_voltra_s17_b2",
+  "checklist_id": "chk_electronics_dealer_v2",
+  "checklist_version": "1.0.0",
+  "max_images_per_submission": 20,
+  "allowed_media_types": [
+    "image/jpeg",
+    "image/png"
+  ],
+  "max_upload_bytes": 10485760,
+  "required_views": [
+    {
+      "rule_id": "rule_counter_unobstructed",
+      "title": "Counter Unobstructed",
+      "category": "store_operations",
+      "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+      "evidence_required": true,
+      "na_eligible": false,
+      "reference_image_required": false,
+      "reference_image_id": null,
+      "reference_image_url": null,
+      "display_order": 1
+    },
+    {
+      "rule_id": "rule_promo_signage_visible",
+      "title": "Promotional Signage Visibility",
+      "category": "brand_merchandising",
+      "required_view": "Front-facing wide view of the main campaign header board and surrounding display frame.",
+      "evidence_required": true,
+      "na_eligible": true,
+      "reference_image_required": false,
+      "reference_image_id": null,
+      "reference_image_url": null,
+      "display_order": 2
+    },
+    {
+      "rule_id": "rule_reference_display_match",
+      "title": "Approved Reference Display Comparison",
+      "category": "visual_merchandising",
+      "required_view": "Straight-on full elevation of the hero electronics bay matching the reference framing.",
+      "evidence_required": true,
+      "na_eligible": false,
+      "reference_image_required": true,
+      "reference_image_id": "ref_hero_bay_v2_01",
+      "reference_image_url": "/api/v1/reference-images/ref_hero_bay_v2_01/file",
+      "display_order": 6
+    }
+  ]
+}

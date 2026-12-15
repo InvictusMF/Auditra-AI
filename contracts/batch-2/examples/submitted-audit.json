@@ -1,0 +1,13 @@
+{
+  "submission_id": "sub_01ab23cd45ef",
+  "audit_id": "aud_2026_12_voltra_s17_b2",
+  "submission_version": 1,
+  "submission_type": "initial",
+  "status": "submitted",
+  "submitted_at": "2026-12-14T18:10:00Z",
+  "analysis_job_ids": [
+    "job_99b2d3e4f5a60456",
+    "job_99b2d3e4f5a60457"
+  ],
+  "processing_status": "pending"
+}

@@ -1,0 +1,62 @@
+{
+  "audit_id": "aud_2026_12_voltra_s17_b2",
+  "submission_id": "sub_01ab23cd45ef",
+  "submission_version": 1,
+  "rule_evidence_map": {
+    "rule_counter_unobstructed": [
+      "ev_805f2a58a5814b14"
+    ],
+    "rule_reference_display_match": [
+      "ev_805f2a58a5814b15"
+    ]
+  },
+  "na_requests": [
+    {
+      "rule_id": "rule_promo_signage_visible",
+      "reason": "Sector 17 flagship is excluded from the regional winter banner rollout per Q4 circular.",
+      "status": "pending",
+      "decision_reason": null
+    }
+  ],
+  "evidence_items": [
+    {
+      "evidence_id": "ev_805f2a58a5814b14",
+      "audit_id": "aud_2026_12_voltra_s17_b2",
+      "rule_id": "rule_counter_unobstructed",
+      "uploaded_by": "usr_dealer_s17",
+      "media_type": "image/jpeg",
+      "byte_size": 690334,
+      "private_url": "/api/v1/evidence/ev_805f2a58a5814b14/file",
+      "sha256_hex": "b612a0089e3c266042649e6b0cf6e634264f254b397fe33054591e87f43cee96",
+      "processing_status": "pending",
+      "quality_warnings": [],
+      "uploaded_at": "2026-12-14T18:05:12Z",
+      "submission_id": "sub_01ab23cd45ef",
+      "submission_version": 1,
+      "original_filename": "counter_front_view.jpg"
+    },
+    {
+      "evidence_id": "ev_805f2a58a5814b15",
+      "audit_id": "aud_2026_12_voltra_s17_b2",
+      "rule_id": "rule_reference_display_match",
+      "uploaded_by": "usr_dealer_s17",
+      "media_type": "image/png",
+      "byte_size": 1248512,
+      "private_url": "/api/v1/evidence/ev_805f2a58a5814b15/file",
+      "sha256_hex": "4c9f8b237a51f0a2146e91c4829db16b6f1745c20c5c75a813d838e89e4e2a11",
+      "processing_status": "pending",
+      "quality_warnings": [
+        {
+          "code": "too_dark",
+          "severity": "warning",
+          "guidance": "Retake the photograph with better lighting."
+        }
+      ],
+      "uploaded_at": "2026-12-14T18:07:45Z",
+      "submission_id": "sub_01ab23cd45ef",
+      "submission_version": 1,
+      "original_filename": "hero_bay_elevation.png"
+    }
+  ],
+  "updated_at": "2026-12-14T18:08:30Z"
+}

@@ -1,0 +1,120 @@
+{
+  "audit_id": "aud_2026_12_voltra_s17_b2",
+  "outlet_id": "outlet_voltra_s17",
+  "outlet_code": "VOL-S17",
+  "outlet_name": "Voltra Electronics - Sector 17 Flagship",
+  "outlet_city": "Chandigarh",
+  "checklist_id": "chk_electronics_dealer_v2",
+  "checklist_version": "1.0.0",
+  "checklist_title": "Electronics Dealership Compliance Inspection v2",
+  "assigned_auditor_user_id": "usr_auditor_01",
+  "assigned_auditor_name": "Rohan Kulkarni",
+  "assigned_dealer_user_id": "usr_dealer_s17",
+  "assigned_dealer_name": "Neha Kapoor",
+  "status": "review_completed",
+  "due_at": "2026-12-20T18:00:00Z",
+  "active_retake_due_at": null,
+  "is_overdue": false,
+  "total_rules": 2,
+  "ready_rules": 2,
+  "has_open_retake": false,
+  "latest_submission_version": 2,
+  "submitted_at": "2026-12-15T14:20:00Z",
+  "reviewed_at": "2026-12-15T16:05:00Z",
+  "rules": [
+    {
+      "rule_id": "rule_counter_unobstructed",
+      "title": "Counter Unobstructed",
+      "category": "store_operations",
+      "criterion": "The entire checkout and service counter surface and its direct customer approach path must remain clear of boxes, promotional standees, loose cables, and temporary clutter.",
+      "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+      "weight": 5,
+      "severity": "critical",
+      "na_eligible": false,
+      "reference_image_required": false,
+      "reference_image_id": null,
+      "reference_image_url": null,
+      "display_order": 1,
+      "latest_evidence_id": "ev_902b3c4d5e6f7012"
+    },
+    {
+      "rule_id": "rule_promo_signage_visible",
+      "title": "Promotional Signage Visibility",
+      "category": "brand_merchandising",
+      "criterion": "Authorized campaign header signage must be mounted cleanly, undamaged, unobstructed, and legible from the primary customer aisle.",
+      "required_view": "Front-facing wide view of the main campaign header board and surrounding display frame.",
+      "weight": 3,
+      "severity": "major",
+      "na_eligible": true,
+      "reference_image_required": false,
+      "reference_image_id": null,
+      "reference_image_url": null,
+      "display_order": 2,
+      "latest_evidence_id": null
+    }
+  ],
+  "latest_submission": {
+    "submission_id": "sub_02cd34ef56ab",
+    "audit_id": "aud_2026_12_voltra_s17_b2",
+    "submission_version": 2,
+    "submission_type": "retake",
+    "status": "submitted",
+    "submitted_at": "2026-12-15T14:20:00Z",
+    "analysis_job_ids": [
+      "job_99b2d3e4f5a60789"
+    ],
+    "processing_status": "completed"
+  },
+  "retakes": [
+    {
+      "retake_id": "rtk_44a1b2c3d4e50001",
+      "audit_id": "aud_2026_12_voltra_s17_b2",
+      "rule_id": "rule_counter_unobstructed",
+      "submission_id": "sub_01ab23cd45ef",
+      "requested_by": "usr_auditor_01",
+      "requested_by_name": "Rohan Kulkarni",
+      "reason": "Remove stacked delivery cartons blocking the customer approach path and submit a clear photo.",
+      "retake_due_at": "2026-12-17T18:00:00Z",
+      "status": "resolved",
+      "resolved_submission_id": "sub_02cd34ef56ab",
+      "created_at": "2026-12-14T19:00:00Z"
+    }
+  ],
+  "approved_outcomes": [
+    {
+      "decision_id": "dec_77c8d9e0f1a20002",
+      "audit_id": "aud_2026_12_voltra_s17_b2",
+      "rule_id": "rule_counter_unobstructed",
+      "submission_id": "sub_02cd34ef56ab",
+      "submission_version": 2,
+      "finding_id": "fnd_88a1c2d3e4f50456",
+      "decision_type": "confirm_ai",
+      "final_outcome": "pass",
+      "reason": "Confirmed replacement photograph shows counter surface and customer approach completely clear.",
+      "linked_evidence_ids": [
+        "ev_902b3c4d5e6f7012"
+      ],
+      "decided_by": "usr_auditor_01",
+      "decided_by_name": "Rohan Kulkarni",
+      "decided_at": "2026-12-15T16:02:00Z",
+      "is_current": true
+    },
+    {
+      "decision_id": "dec_77c8d9e0f1a20003",
+      "audit_id": "aud_2026_12_voltra_s17_b2",
+      "rule_id": "rule_promo_signage_visible",
+      "submission_id": "sub_01ab23cd45ef",
+      "submission_version": 1,
+      "finding_id": null,
+      "decision_type": "accept_na",
+      "final_outcome": "not_applicable",
+      "reason": "Outlet falls under non-participating regional campaign tier confirmed by dealer note.",
+      "linked_evidence_ids": [],
+      "decided_by": "usr_auditor_01",
+      "decided_by_name": "Rohan Kulkarni",
+      "decided_at": "2026-12-15T16:04:00Z",
+      "is_current": true
+    }
+  ],
+  "summary_note": "Initial review completed following counter obstruction remediation."
+}

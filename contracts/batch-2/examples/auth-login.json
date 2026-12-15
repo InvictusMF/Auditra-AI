@@ -1,0 +1,15 @@
+{
+  "account": {
+    "user_id": "usr_admin_01",
+    "email": "admin@voltra.example",
+    "full_name": "Priya Sharma",
+    "role": "ADMIN",
+    "status": "active",
+    "outlet_id": null,
+    "outlet_name": null,
+    "created_at": "2026-12-14T09:00:00Z",
+    "updated_at": "2026-12-14T09:00:00Z",
+    "disabled_at": null
+  },
+  "csrf_token": "<fictional-hmac-csrf-token-placeholder>"
+}
