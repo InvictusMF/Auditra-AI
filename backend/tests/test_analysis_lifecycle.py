@@ -44,20 +44,29 @@ def _wait_for_finding_status(
     *,
     timeout: float = 5.0,
 ) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    last_body: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        resp = client.get(
-            f"/api/v1/audits/{CANONICAL_AUDIT_ID}/rules/{CANONICAL_RULE_ID}/finding"
+    # Batch 2 RBAC restricts raw advisory AI findings to AUDITOR/ADMIN (DEALER receives 403).
+    previous_override = client.app.dependency_overrides.get(get_current_user_id)
+    client.app.dependency_overrides[get_current_user_id] = lambda: CANONICAL_AUDITOR_USER_ID
+    try:
+        deadline = time.monotonic() + timeout
+        last_body: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            resp = client.get(
+                f"/api/v1/audits/{CANONICAL_AUDIT_ID}/rules/{CANONICAL_RULE_ID}/finding"
+            )
+            assert resp.status_code == 200
+            last_body = resp.json()
+            if last_body["processing_status"] in expected_statuses:
+                return last_body
+            time.sleep(0.03)
+        raise AssertionError(
+            f"Timed out waiting for finding status in {expected_statuses}; last={last_body}"
         )
-        assert resp.status_code == 200
-        last_body = resp.json()
-        if last_body["processing_status"] in expected_statuses:
-            return last_body
-        time.sleep(0.03)
-    raise AssertionError(
-        f"Timed out waiting for finding status in {expected_statuses}; last={last_body}"
-    )
+    finally:
+        if previous_override is not None:
+            client.app.dependency_overrides[get_current_user_id] = previous_override
+        else:
+            client.app.dependency_overrides.pop(get_current_user_id, None)
 
 
 def test_upload_dispatches_background_analysis_transitions_and_preserves_finding_id(
@@ -438,6 +447,14 @@ def test_missing_or_corrupted_private_file_does_not_reach_analyzer(
     assert app.state.analysis_dispatcher.process_one(ev_id) is True
     assert calls == []
 
+    # Batch 2 RBAC restricts raw advisory AI findings to AUDITOR/ADMIN.
+    assert (
+        client.get(
+            f"/api/v1/audits/{CANONICAL_AUDIT_ID}/rules/{CANONICAL_RULE_ID}/finding"
+        ).status_code
+        == 403
+    )
+    app.dependency_overrides[get_current_user_id] = lambda: CANONICAL_AUDITOR_USER_ID
     finding_resp = client.get(
         f"/api/v1/audits/{CANONICAL_AUDIT_ID}/rules/{CANONICAL_RULE_ID}/finding"
     )

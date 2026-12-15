@@ -16,7 +16,7 @@ from sqlalchemy import Engine
 from auditra import db as auditra_db
 from auditra.config import Settings
 from auditra.db import build_engine, build_session_factory, session_scope
-from auditra.seed import seed_canonical_batch1
+from auditra.seed import seed_canonical_batch1, seed_canonical_batch2
 from tests.pg_helpers import (
     ensure_test_database_exists,
     make_test_settings,
@@ -75,6 +75,7 @@ def seeded_pg(pg_engine: Engine, pg_test_url: str, tmp_path: Path) -> Settings:
     session_factory = build_session_factory(pg_engine)
     with session_scope(session_factory) as session:
         seed_canonical_batch1(session)
+        seed_canonical_batch2(session)
     return make_test_settings(
         database_url=pg_test_url,
         storage_dir=tmp_path / "evidence_storage",

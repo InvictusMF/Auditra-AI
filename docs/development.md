@@ -65,11 +65,25 @@ If PostgreSQL is already installed as a Windows service on port `5432`, do **not
    AUDITRA_DATABASE_URL=postgresql+psycopg://auditra:<password>@localhost:5432/auditra_dev
    AUDITRA_TEST_DATABASE_URL=postgresql+psycopg://auditra:<password>@localhost:5432/auditra_test
    ```
-3. Run migrations and seed the canonical Batch 1 audit from `backend/`:
+3. Run migrations, seed canonical Batch 1 + Batch 2 demo data, and optionally bootstrap an active `ADMIN` account from `backend/`:
    ```powershell
    uv run alembic upgrade head
    uv run python -m auditra.seed
+   uv run python -m auditra.bootstrap_admin --email admin@voltra.example --full-name "Admin User"
    ```
+4. Start the Batch 2 API server and standalone PostgreSQL analysis worker (in separate terminals from `backend/`):
+   ```powershell
+   uv run uvicorn auditra.main:app --reload
+   uv run python -m auditra.worker
+   ```
+   Use `--once` (`uv run python -m auditra.worker --once`) to drain eligible jobs cleanly in automation or CI.
+
+## Batch 2 Configuration Notes (Auth, Storage, Worker)
+
+- **Session Auth & CSRF:** Batch 2 uses PostgreSQL-backed `auditra_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`) and session-bound HMAC-SHA256 `auditra_csrf` cookies (`X-CSRF-Token`) plus strict `AUDITRA_TRUSTED_ORIGINS` validation on state-changing requests.
+- **Development Header Auth:** Legacy `X-Auditra-User-Id` fails closed by default (`AUDITRA_ALLOW_DEV_HEADER_AUTH=false`) and is never permitted in `production` or `staging`, nor when combined with an active session cookie.
+- **Private Storage Backends:** `AUDITRA_STORAGE_BACKEND=local` (atomic temp-file + `fsync` writes under `AUDITRA_EVIDENCE_STORAGE_DIR`) or `s3` (private `boto3` S3-compatible object storage configured with `AUDITRA_S3_BUCKET`, `AUDITRA_S3_REGION`, optional `AUDITRA_S3_ENDPOINT_URL`, and `SHA-256` verification; never public URLs).
+- **Standalone Worker & Vision Boundary:** `auditra.worker` polls `analysis_jobs` with PostgreSQL `FOR UPDATE SKIP LOCKED`, 3-attempt bounded retries (`timeout`, `network_error`, `rate_limited`, `service_unavailable`), and stale `claim_token` fencing. Until Issue `#11` (`VisionAnalysisService`) is integrated in Phase 3, `worker.py` defaults fail-closed to `UnavailableVisionJobAnalyzer` (`provider_unavailable`), keeping manual auditor review available.
 
 ## Restoring Connectivity & Common Failure Symptoms
 

@@ -204,6 +204,24 @@ Observed local verification responses (`obstructed_counter.jpg`, `690334` bytes,
 - `GET .../finding` (live `GeminiVisionAnalyzer` without `AUDITRA_GEMINI_API_KEY`) -> `HTTP 200`:
   `{"finding_id":"fnd_5d492128879c4b30","audit_id":"aud_2026_12_voltra_s17","rule_id":"rule_counter_unobstructed","evidence_id":"ev_ee2775cb955c4a37","processing_status":"provider_unavailable","proposed_outcome":null,"observation":"Gemini API credentials are not configured; set AUDITRA_GEMINI_API_KEY to run vision analysis.","advisory_only":true}`
 
+## Batch 2 Operations (Auth, Bootstrap, Storage, Worker)
+
+Canonical API contracts live in [`../contracts/batch-2/README.md`](../contracts/batch-2/README.md). Key Batch 2 backend additions:
+
+- **Migrations & Seed:** `uv run alembic upgrade head` applies Batch 2 additive schema `20261215_0003` while preserving Batch 1 rows and historical WebP evidence. `uv run python -m auditra.seed` idempotently seeds canonical Batch 1 + Batch 2 demo entities (`comp_voltra`, `outlet_voltra_s17`, `outlet_voltra_s22`, `chk_retail_compliance`, `chk_electronics_dealer_v2`, `aud_2026_12_voltra_s17`) with placeholder `pending_activation` accounts (no hardcoded passwords).
+- **Admin Bootstrap CLI:** Create or promote an active `ADMIN` account securely via interactive prompt, `--password-stdin`, or `AUDITRA_BOOTSTRAP_ADMIN_PASSWORD`:
+  ```powershell
+  uv run python -m auditra.bootstrap_admin --email admin@voltra.example --full-name "Admin User"
+  ```
+- **Authentication & RBAC:** Session authentication uses Argon2id (`argon2-cffi`), 32-byte tokens stored as SHA-256 digests in PostgreSQL (`auth_sessions`), `auditra_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` on HTTPS/prod/staging) and session-bound HMAC-SHA256 `auditra_csrf` (`X-CSRF-Token`), `AUDITRA_TRUSTED_ORIGINS` validation, failed-login rate limiting (`429`), and strict `ADMIN` / `AUDITOR` / `DEALER` RBAC across all routes (including `GET /api/v1/audits/{id}/rules/{rule_id}/finding` and private media). Legacy `X-Auditra-User-Id` requires explicit `AUDITRA_ALLOW_DEV_HEADER_AUTH=true` in `development`/`test` only and never works in `production`/`staging` or alongside session cookies.
+- **Durable Private Storage:** Configured via `AUDITRA_STORAGE_BACKEND=local` (`LocalEvidenceStorage`) or `s3` (`S3CompatibleEvidenceStorage` using `boto3` with SHA-256 verification and zero public URLs).
+- **Standalone Analysis Worker & Phase 3 Boundary:**
+  ```powershell
+  uv run python -m auditra.worker        # continuous SKIP LOCKED polling
+  uv run python -m auditra.worker --once # drain eligible jobs and exit cleanly
+  ```
+  Phase 2 uses dependency-injected `UnavailableVisionJobAnalyzer` / `noop_quality_assessor` boundaries in `src/auditra/services/vision_boundary.py`. Live Batch 2 multi-rule Gemini Vision (`Issue #11`) wires in during Phase 3.
+
 ## Running Tests (Unit & PostgreSQL Integration)
 
 The test suite includes DB-independent unit tests and PostgreSQL integration tests (targeting disposable `auditra_test` — never `auditra_dev`):
