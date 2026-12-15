@@ -83,6 +83,28 @@ def _authorize_review_read(
     )
 
 
+def _verify_auditor_lock_ownership(
+    session: Session,
+    *,
+    locked_audit: Audit,
+    user_id: str,
+) -> None:
+    """Revalidate fresh account status and auditor assignment under PostgreSQL row lock."""
+    fresh_account = session.get(Account, user_id)
+    if fresh_account is None or fresh_account.status != "active":
+        raise ApiError(
+            status.HTTP_401_UNAUTHORIZED,
+            "UNAUTHENTICATED",
+            "Authenticated account is no longer active.",
+        )
+    if fresh_account.role != "AUDITOR" or locked_audit.assigned_auditor_user_id != user_id:
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Only the currently assigned auditor may mutate this review.",
+        )
+
+
 def _authorize_assigned_auditor_mutation(
     session: Session,
     *,
@@ -352,7 +374,14 @@ def record_human_rule_decision(
     ).scalar_one_or_none()
     if locked_audit is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit not found.")
-    if locked_audit.status not in _REVIEWABLE_AUDIT_STATUSES:
+    _verify_auditor_lock_ownership(session, locked_audit=locked_audit, user_id=auth.account.user_id)
+    if (
+        locked_audit.status not in _REVIEWABLE_AUDIT_STATUSES
+        and not (
+            locked_audit.status == "retake_requested"
+            and payload.decision_type == "request_retake"
+        )
+    ):
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "INVALID_STATE_TRANSITION",
@@ -419,11 +448,22 @@ def record_human_rule_decision(
     linked_ids = [eid.strip() for eid in payload.linked_evidence_ids if eid and eid.strip()]
     if linked_ids:
         found_ids = {
-            ev.evidence_id
-            for ev in session.execute(
-                select(Evidence).where(
-                    Evidence.audit_id == audit_id,
-                    Evidence.evidence_id.in_(linked_ids),
+            eid
+            for eid in session.execute(
+                select(SubmissionEvidence.evidence_id)
+                .join(
+                    Evidence,
+                    and_(
+                        Evidence.evidence_id == SubmissionEvidence.evidence_id,
+                        Evidence.audit_id == SubmissionEvidence.audit_id,
+                        Evidence.rule_id == SubmissionEvidence.rule_id,
+                    ),
+                )
+                .where(
+                    SubmissionEvidence.submission_id == target_sub.submission_id,
+                    SubmissionEvidence.audit_id == audit_id,
+                    SubmissionEvidence.rule_id == rule_id,
+                    SubmissionEvidence.evidence_id.in_(linked_ids),
                 )
             ).scalars()
         }
@@ -431,7 +471,7 @@ def record_human_rule_decision(
             raise ApiError(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 "VALIDATION_ERROR",
-                "linked_evidence_ids contain invalid or cross-audit evidence IDs.",
+                "linked_evidence_ids must belong to the reviewed rule and submission version.",
             )
 
     job = session.execute(
@@ -607,6 +647,19 @@ def record_human_rule_decision(
             rt.status = "resolved"
 
     if dtype == "request_retake":
+        existing_open = session.execute(
+            select(RetakeRequest).where(
+                RetakeRequest.audit_id == audit_id,
+                RetakeRequest.rule_id == rule_id,
+                RetakeRequest.status == "open",
+            )
+        ).scalar_one_or_none()
+        if existing_open is not None:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "CONFLICT",
+                f"An open retake request already exists for rule '{rule_id}'.",
+            )
         assert payload.retake_due_at is not None
         retake_due = _as_utc(payload.retake_due_at)
         retake_row = RetakeRequest(
@@ -623,7 +676,10 @@ def record_human_rule_decision(
         )
         session.add(retake_row)
         transition_audit_status(locked_audit, "retake_requested")
-        locked_audit.active_retake_due_at = retake_due
+        if locked_audit.active_retake_due_at is None or retake_due < _as_utc(
+            locked_audit.active_retake_due_at
+        ):
+            locked_audit.active_retake_due_at = retake_due
         record_audit_event(
             session,
             audit_id=audit_id,
@@ -682,6 +738,7 @@ def complete_audit_review(
     ).scalar_one_or_none()
     if locked_audit is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit not found.")
+    _verify_auditor_lock_ownership(session, locked_audit=locked_audit, user_id=auth.account.user_id)
     if locked_audit.status not in _REVIEWABLE_AUDIT_STATUSES:
         raise ApiError(
             status.HTTP_409_CONFLICT,

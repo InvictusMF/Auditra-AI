@@ -132,6 +132,37 @@ def _require_dealer_context(auth: AuthenticatedContext) -> None:
         )
 
 
+def _verify_dealer_lock_ownership(
+    session: Session,
+    *,
+    locked_audit: Audit,
+    user_id: str,
+) -> None:
+    """Revalidate active account and outlet dealer ownership under PostgreSQL row locks."""
+    fresh_account = session.get(Account, user_id)
+    if fresh_account is None or fresh_account.status != "active":
+        raise ApiError(
+            status.HTTP_401_UNAUTHORIZED,
+            "UNAUTHENTICATED",
+            "Authenticated account is no longer active.",
+        )
+    locked_outlet = session.execute(
+        select(Outlet)
+        .where(Outlet.outlet_id == locked_audit.outlet_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+    if (
+        locked_outlet is None
+        or fresh_account.role != "DEALER"
+        or locked_outlet.assigned_dealer_user_id != user_id
+    ):
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Only the currently assigned outlet dealer may perform this action.",
+        )
+
+
 def _get_or_create_active_draft(
     session: Session,
     *,
@@ -753,6 +784,13 @@ def save_dealer_draft(
     locked_audit = session.execute(
         select(Audit).where(Audit.audit_id == audit_id).with_for_update()
     ).scalar_one()
+    _verify_dealer_lock_ownership(session, locked_audit=locked_audit, user_id=auth.account.user_id)
+    if locked_audit.status not in _DEALER_EDITABLE_STATUSES:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "INVALID_STATE_TRANSITION",
+            f"Drafts cannot be modified while audit is in '{locked_audit.status}' status.",
+        )
 
     rule_map = {r.rule_id: r for r in audit.audit_rules}
     cleaned_map: dict[str, list[str]] = {}
@@ -978,6 +1016,13 @@ def upload_dealer_draft_evidence(
         locked_audit = session.execute(
             select(Audit).where(Audit.audit_id == audit_id).with_for_update()
         ).scalar_one()
+        _verify_dealer_lock_ownership(session, locked_audit=locked_audit, user_id=auth.account.user_id)
+        if locked_audit.status not in _DEALER_EDITABLE_STATUSES:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "INVALID_STATE_TRANSITION",
+                f"Evidence cannot be uploaded while audit is in '{locked_audit.status}' status.",
+            )
         locked_rule = session.execute(
             select(AuditRule)
             .where(AuditRule.audit_id == audit_id, AuditRule.rule_id == cleaned_rule_id)
@@ -1092,6 +1137,7 @@ def submit_dealer_audit(
     locked_audit = session.execute(
         select(Audit).where(Audit.audit_id == audit_id).with_for_update()
     ).scalar_one()
+    _verify_dealer_lock_ownership(session, locked_audit=locked_audit, user_id=auth.account.user_id)
 
     existing_idem = session.execute(
         select(Submission).where(

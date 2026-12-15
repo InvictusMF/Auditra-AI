@@ -9,7 +9,7 @@ import logging
 from uuid import uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, or_, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -186,14 +186,28 @@ def _upsert_terminal_finding(
     if existing is not None:
         return
 
-    # Only link scalar evidence_id if unused by another Batch 1 finding (keeps unique constraint safe on multi-rule reuse).
+    # Link scalar `evidence_id` only when the row matches `(audit_id, rule_id)` and isn't already claimed.
     scalar_ev_id: str | None = None
     if evidence_ids:
         candidate = evidence_ids[0]
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(CAST(hashtext(CAST(:key AS text)) AS bigint))"),
+            {"key": f"fnd_ev:{candidate}"},
+        )
+        matches_rule = (
+            session.execute(
+                select(Evidence.evidence_id).where(
+                    Evidence.evidence_id == candidate,
+                    Evidence.audit_id == job.audit_id,
+                    Evidence.rule_id == job.rule_id,
+                )
+            ).scalar_one_or_none()
+            is not None
+        )
         taken = session.execute(
             select(AnalysisFinding.finding_id).where(AnalysisFinding.evidence_id == candidate)
         ).scalar_one_or_none()
-        if taken is None:
+        if matches_rule and taken is None:
             scalar_ev_id = candidate
 
     finding = AnalysisFinding(
