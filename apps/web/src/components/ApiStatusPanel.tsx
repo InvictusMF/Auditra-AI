@@ -13,7 +13,6 @@ import {
   ReadinessPayload,
   fetchApiLiveness,
   fetchApiReadiness,
-  getApiBaseUrl,
   isLocalApiBaseUrl,
 } from "@/lib/api";
 
@@ -28,7 +27,7 @@ const LOCAL_HEALTH_TIMEOUT_MS = 4000;
 const REMOTE_INITIAL_TIMEOUT_MS = 6000;
 const REMOTE_WAKEUP_TIMEOUT_MS = 35000;
 
-function StatusBadge({
+function HealthStatusBadge({
   tone,
   label,
 }: {
@@ -62,8 +61,7 @@ function StatusBadge({
 }
 
 export function ApiStatusPanel() {
-  const apiBaseUrl = getApiBaseUrl();
-  const isLocalTarget = isLocalApiBaseUrl(apiBaseUrl);
+  const isLocalTarget = isLocalApiBaseUrl();
   const checkGenerationRef = useRef(0);
   const isMountedRef = useRef(true);
 
@@ -102,8 +100,6 @@ export function ApiStatusPanel() {
       return;
     }
 
-    // Remote deployments (such as Render free instances) can cold-start after inactivity.
-    // Perform at most one bounded wake-up retry when a remote health check times out.
     const shouldAttemptBoundedWakeup =
       !isLocalTarget &&
       initialLiveness.kind === "network_error" &&
@@ -202,9 +198,9 @@ export function ApiStatusPanel() {
             Runtime service checks
           </h2>
           <p className="mt-0.5 text-sm text-slate-600">
-            Target API base URL:{" "}
+            Routed through same-origin{" "}
             <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">
-              {apiBaseUrl}
+              /api/proxy
             </code>
           </p>
         </div>
@@ -213,7 +209,7 @@ export function ApiStatusPanel() {
           type="button"
           onClick={() => void runChecks()}
           disabled={snapshot.isChecking}
-          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
         >
           <ArrowsClockwise
             size={16}
@@ -243,7 +239,7 @@ export function ApiStatusPanel() {
               </code>
             </div>
             <p className="text-sm text-slate-600">
-              Confirms the FastAPI process is reachable. Does not test PostgreSQL.
+              Confirms the backend API process responds through the proxy. Does not test PostgreSQL.
             </p>
             {snapshot.isWakingUp && (
               <p className="text-xs font-medium text-slate-700">
@@ -260,22 +256,14 @@ export function ApiStatusPanel() {
             {!snapshot.isWakingUp && snapshot.liveness && snapshot.liveness.kind !== "ok" && (
               <p className="text-xs font-medium text-rose-800">
                 {snapshot.liveness.message}{" "}
-                {isLocalTarget ? (
-                  <>
-                    Start the backend with{" "}
-                    <code className="rounded bg-rose-50 px-1 py-0.5 font-mono text-rose-900">
-                      uv run uvicorn auditra.main:app --reload
-                    </code>{" "}
-                    from <code className="font-mono">backend/</code>.
-                  </>
-                ) : (
-                  "The hosted API did not respond in time or rejected the request. Click Recheck status to retry."
-                )}
+                {isLocalTarget
+                  ? "Verify your local FastAPI server is running and BACKEND_API_BASE_URL is configured."
+                  : "The hosted API did not respond in time or rejected the request. Click Recheck status to retry."}
               </p>
             )}
           </div>
           <div className="shrink-0">
-            <StatusBadge tone={livenessTone} label={livenessLabel} />
+            <HealthStatusBadge tone={livenessTone} label={livenessLabel} />
           </div>
         </div>
 
@@ -308,7 +296,7 @@ export function ApiStatusPanel() {
               <p className="text-xs font-medium text-rose-800">
                 {snapshot.readiness.message}{" "}
                 {snapshot.readiness.detail ??
-                  "Ensure PostgreSQL is running and backend/.env matches it."}
+                  "Ensure PostgreSQL is running and backend configuration matches it."}
               </p>
             )}
             {!snapshot.isWakingUp && snapshot.readiness?.kind === "network_error" && (
@@ -319,7 +307,7 @@ export function ApiStatusPanel() {
             )}
           </div>
           <div className="shrink-0">
-            <StatusBadge tone={readinessTone} label={readinessLabel} />
+            <HealthStatusBadge tone={readinessTone} label={readinessLabel} />
           </div>
         </div>
       </div>

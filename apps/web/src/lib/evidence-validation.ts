@@ -1,8 +1,20 @@
-import {
-  ALLOWED_EVIDENCE_EXTENSIONS,
-  ALLOWED_EVIDENCE_MIME_TYPES,
-  type AllowedMediaType,
-} from "./audit-types";
+import type { AllowedMediaType } from "./audit-types";
+
+export const MAX_EVIDENCE_BYTES = 10_485_760; // 10 MiB inclusive
+export const MAX_SUBMISSION_IMAGES = 20;
+
+export const ALLOWED_B2_UPLOAD_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+] as const;
+
+export const ALLOWED_B2_UPLOAD_EXTENSIONS = [
+  ".jpg",
+  ".jpeg",
+  ".png",
+] as const;
+
+export type AllowedUploadMediaType = (typeof ALLOWED_B2_UPLOAD_MIME_TYPES)[number];
 
 export interface FileLike {
   name: string;
@@ -11,14 +23,13 @@ export interface FileLike {
 }
 
 export type EvidenceFileValidationResult =
-  | { valid: true; mediaType: AllowedMediaType }
+  | { valid: true; mediaType: AllowedUploadMediaType }
   | { valid: false; error: string };
 
-const EXTENSION_TO_MIME: Record<string, AllowedMediaType> = {
+const EXTENSION_TO_MIME: Record<string, AllowedUploadMediaType> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
-  ".webp": "image/webp",
 };
 
 function getLowerExtension(fileName: string): string {
@@ -32,42 +43,56 @@ function getLowerExtension(fileName: string): string {
 
 export function validateEvidenceFile(
   file: FileLike | null | undefined,
+  options: { maxBytes?: number } = {},
 ): EvidenceFileValidationResult {
+  const maxBytes = options.maxBytes ?? MAX_EVIDENCE_BYTES;
+
   if (!file) {
     return {
       valid: false,
-      error: "Select a photograph before submitting evidence.",
+      error: "Select a JPEG or PNG photograph before uploading.",
     };
   }
 
-  if (typeof file.size !== "number" || !Number.isFinite(file.size) || file.size <= 0) {
+  if (
+    typeof file.size !== "number" ||
+    !Number.isFinite(file.size) ||
+    file.size <= 0
+  ) {
     return {
       valid: false,
       error:
-        "The selected file is empty (0 bytes). Choose a valid JPEG, PNG, or WebP photograph.",
+        "The selected file is empty (0 bytes). Choose a valid JPEG (.jpg/.jpeg) or PNG (.png) photograph.",
+    };
+  }
+
+  if (file.size > maxBytes) {
+    return {
+      valid: false,
+      error: `File size (${formatByteSize(file.size)}) exceeds the 10 MiB (${MAX_EVIDENCE_BYTES.toLocaleString()} bytes) limit per image.`,
     };
   }
 
   const normalizedMime = file.type.trim().toLowerCase();
   const extension = getLowerExtension(file.name);
-  const hasAllowedMime = (ALLOWED_EVIDENCE_MIME_TYPES as readonly string[]).includes(
-    normalizedMime,
-  );
-  const hasAllowedExtension = (ALLOWED_EVIDENCE_EXTENSIONS as readonly string[]).includes(
-    extension,
-  );
+  const hasAllowedMime = (
+    ALLOWED_B2_UPLOAD_MIME_TYPES as readonly string[]
+  ).includes(normalizedMime);
+  const hasAllowedExtension = (
+    ALLOWED_B2_UPLOAD_EXTENSIONS as readonly string[]
+  ).includes(extension);
 
   if (normalizedMime.length > 0 && !hasAllowedMime) {
     return {
       valid: false,
-      error: `Unsupported file format (${normalizedMime}). Upload a JPEG (.jpg/.jpeg), PNG (.png), or WebP (.webp) photograph.`,
+      error: `Unsupported file format (${normalizedMime}). New uploads must be JPEG (.jpg/.jpeg) or PNG (.png).`,
     };
   }
 
   if (extension.length > 0 && !hasAllowedExtension) {
     return {
       valid: false,
-      error: `Unsupported file extension (${extension}). Upload a JPEG (.jpg/.jpeg), PNG (.png), or WebP (.webp) photograph.`,
+      error: `Unsupported file extension (${extension}). Upload a JPEG (.jpg/.jpeg) or PNG (.png) photograph.`,
     };
   }
 
@@ -75,7 +100,7 @@ export function validateEvidenceFile(
     return {
       valid: false,
       error:
-        "Unrecognized image format. Upload a JPEG (.jpg/.jpeg), PNG (.png), or WebP (.webp) photograph.",
+        "Unrecognized image format. Upload a JPEG (.jpg/.jpeg) or PNG (.png) photograph.",
     };
   }
 
@@ -84,13 +109,13 @@ export function validateEvidenceFile(
     if (mimeFromExtension !== normalizedMime) {
       return {
         valid: false,
-        error: `File extension (${extension}) does not match media type (${normalizedMime}). Choose an uncorrupted JPEG, PNG, or WebP image.`,
+        error: `File extension (${extension}) does not match media type (${normalizedMime}). Choose an uncorrupted JPEG or PNG image.`,
       };
     }
   }
 
-  const resolvedMediaType: AllowedMediaType = hasAllowedMime
-    ? (normalizedMime as AllowedMediaType)
+  const resolvedMediaType: AllowedUploadMediaType = hasAllowedMime
+    ? (normalizedMime as AllowedUploadMediaType)
     : EXTENSION_TO_MIME[extension];
 
   return {
@@ -118,29 +143,32 @@ export type TrustedUrlValidation =
 
 export function isTrustedEvidenceUrl(
   rawUrl: string,
-  apiBaseUrl: string,
+  originBaseUrl?: string,
 ): TrustedUrlValidation {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
-    return { valid: false, reason: "Evidence URL is empty." };
+    return { valid: false, reason: "Media URL is empty." };
   }
 
-  let expectedOrigin: string;
-  try {
-    expectedOrigin = new URL(apiBaseUrl).origin;
-  } catch {
-    return { valid: false, reason: "Configured API base URL is invalid." };
-  }
-
-  // Reject protocol-relative URLs or unexpected URI schemes before resolving.
   if (
     trimmed.startsWith("//") ||
     /^(javascript|data|vbscript|file):/i.test(trimmed)
   ) {
     return {
       valid: false,
-      reason: "Evidence URL uses a disallowed scheme or format.",
+      reason: "Media URL uses a disallowed scheme or format.",
     };
+  }
+
+  const baseOrigin =
+    originBaseUrl ??
+    (typeof window !== "undefined" ? window.location.origin : "http://localhost:3000");
+
+  let expectedOrigin: string;
+  try {
+    expectedOrigin = new URL(baseOrigin).origin;
+  } catch {
+    return { valid: false, reason: "Configured origin URL is invalid." };
   }
 
   try {
@@ -148,23 +176,49 @@ export function isTrustedEvidenceUrl(
     if (resolved.origin !== expectedOrigin) {
       return {
         valid: false,
-        reason: "Evidence URL origin does not match the configured API origin.",
+        reason: "Media URL origin does not match the current app origin.",
       };
     }
-    if (!resolved.pathname.startsWith("/api/v1/evidence/")) {
+
+    const pathname = resolved.pathname;
+    if (
+      pathname.startsWith("/api/proxy/api/v1/evidence/") ||
+      pathname.startsWith("/api/proxy/api/v1/reference-images/")
+    ) {
       return {
-        valid: false,
-        reason: "Evidence URL path is outside the private evidence route.",
+        valid: true,
+        resolvedUrl: resolved.toString(),
       };
     }
+
+    if (
+      pathname.startsWith("/api/v1/evidence/") ||
+      pathname.startsWith("/api/v1/reference-images/")
+    ) {
+      return {
+        valid: true,
+        resolvedUrl: `${expectedOrigin}/api/proxy${pathname}${resolved.search}`,
+      };
+    }
+
     return {
-      valid: true,
-      resolvedUrl: resolved.toString(),
+      valid: false,
+      reason: "Media URL path is outside private evidence and reference routes.",
     };
   } catch {
     return {
       valid: false,
-      reason: "Evidence URL could not be parsed.",
+      reason: "Media URL could not be parsed.",
     };
   }
+}
+
+export function isSupportedDisplayMediaType(
+  mimeType: string,
+): mimeType is AllowedMediaType {
+  return (
+    mimeType === "image/jpeg" ||
+    mimeType === "image/png" ||
+    mimeType === "image/webp"
+  );
 }
