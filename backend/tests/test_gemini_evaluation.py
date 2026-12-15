@@ -320,3 +320,780 @@ def test_evaluate_handles_missing_images_and_processing_failures(tmp_path: Path)
     assert report.summary.processing_errors == 1
     assert report.summary.accuracy_on_completed is None
     assert report.summary.accuracy_percent is None
+
+
+# ---------------------------------------------------------------------------
+# Batch 2 Pilot Dataset & Multi-Rule Evaluation Harness Tests (Phase 5)
+# ---------------------------------------------------------------------------
+
+from io import BytesIO  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+import pytest  # noqa: E402
+
+from auditra.vision.contracts import (  # noqa: E402
+    AnalysisJobInput,
+    AnalysisJobResult,
+    ProposedFindingV2,
+    QualityWarning,
+)
+from auditra.vision.evaluate import (  # noqa: E402
+    DEFAULT_BATCH2_DATASET_DIR,
+    DEFAULT_BATCH2_MANIFEST_PATH,
+    Batch2EvaluationReport,
+    Batch2Manifest,
+    load_batch2_manifest,
+    run_batch2_evaluation,
+    validate_batch2_dataset,
+)
+from auditra.vision.service import VisionAnalysisService  # noqa: E402
+
+
+def _create_jpeg(path: Path, *, bg: tuple[int, int, int] = (150, 150, 150)) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGB", (720, 540), bg)
+    draw = ImageDraw.Draw(img)
+    for x in range(20, 700, 40):
+        draw.rectangle([x, 40, x + 16, 500], fill=(35, 35, 35))
+    buf = BytesIO()
+    img.save(buf, format="JPEG")
+    path.write_bytes(buf.getvalue())
+
+
+def _b2_annotation(
+    outcome: str,
+    *,
+    held_out_reconciled: bool = False,
+    held_out_pending: bool = False,
+) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "expected_outcome": outcome,
+        "supporting_evidence": f"Supporting visual cue for {outcome}.",
+        "known_visual_limitations": "Synthetic unit-test scene.",
+        "annotation_source": "offline_unit_test",
+        "annotator_1": None,
+        "annotator_2": None,
+        "agreement": None,
+        "reconciliation_decision": None,
+        "reconciliation_rationale": None,
+    }
+    if held_out_reconciled:
+        base.update(
+            {
+                "annotator_1": {
+                    "annotator_id": "ann_alpha",
+                    "label": outcome,
+                    "status": "submitted",
+                },
+                "annotator_2": {
+                    "annotator_id": "ann_beta",
+                    "label": outcome,
+                    "status": "submitted",
+                },
+                "agreement": "agree",
+                "reconciliation_decision": outcome,
+                "reconciliation_rationale": "Both independent annotators agreed.",
+            }
+        )
+    elif held_out_pending:
+        base.update(
+            {
+                "annotator_1": {"annotator_id": None, "label": None, "status": "pending"},
+                "annotator_2": {"annotator_id": None, "label": None, "status": "pending"},
+                "agreement": "pending",
+                "reconciliation_decision": None,
+                "reconciliation_rationale": None,
+            }
+        )
+    return base
+
+
+def test_committed_batch2_pilot_manifest_validates_honestly() -> None:
+    manifest = load_batch2_manifest(DEFAULT_BATCH2_MANIFEST_PATH)
+
+    assert manifest.dataset_version == "b2-pilot-v0.1"
+    assert manifest.dataset_status == "incomplete"
+    assert manifest.present_image_count == len(manifest.images) == 6
+    assert manifest.target_image_count_min == 60
+    assert manifest.target_image_count_max == 100
+    assert len(manifest.canonical_rules) == 6
+    assert len(manifest.missing_assets) > 0
+
+    for img in manifest.images:
+        assert img.image_type == "synthetic"
+        assert img.split == "dev"
+        asset_path = DEFAULT_BATCH2_DATASET_DIR / img.filename
+        assert asset_path.is_file() and asset_path.stat().st_size > 0
+
+    dev_errors = validate_batch2_dataset(
+        manifest,
+        dataset_dir=DEFAULT_BATCH2_DATASET_DIR,
+        split="dev",
+    )
+    assert dev_errors == []
+
+    held_out_errors = validate_batch2_dataset(
+        manifest,
+        dataset_dir=DEFAULT_BATCH2_DATASET_DIR,
+        split="held_out",
+    )
+    assert any("0 test cases" in err for err in held_out_errors)
+
+
+def test_batch2_manifest_rejects_scene_leakage_and_pending_held_out(
+    tmp_path: Path,
+) -> None:
+    _create_jpeg(tmp_path / "dev/s1/a.jpg")
+    _create_jpeg(tmp_path / "held_out/s1/b.jpg")
+
+    leaked_payload = {
+        "dataset_version": "test-v1",
+        "dataset_status": "incomplete",
+        "present_image_count": 2,
+        "images": [
+            {
+                "image_id": "img_dev",
+                "filename": "dev/s1/a.jpg",
+                "scene_id": "shared_scene",
+                "outlet_id": "outlet_dev",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "dev",
+                "provenance": "Synthetic unit test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "image_id": "img_ho",
+                "filename": "held_out/s1/b.jpg",
+                "scene_id": "shared_scene",
+                "outlet_id": "outlet_ho",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "fail",
+                "split": "held_out",
+                "provenance": "Synthetic unit test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "pending",
+                "annotation": _b2_annotation("fail", held_out_pending=True),
+            },
+        ],
+        "test_cases": [],
+    }
+    with pytest.raises(ValueError, match="Scene leakage"):
+        Batch2Manifest.model_validate(leaked_payload)
+
+    # Disjoint scene, but held_out pending review blocks preflight
+    _create_jpeg(tmp_path / "held_out/s2/b.jpg")
+    pending_payload = {
+        "dataset_version": "test-v1",
+        "dataset_status": "incomplete",
+        "present_image_count": 2,
+        "images": [
+            {
+                "image_id": "img_dev",
+                "filename": "dev/s1/a.jpg",
+                "scene_id": "scene_dev",
+                "outlet_id": "outlet_dev",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "dev",
+                "provenance": "Synthetic unit test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "image_id": "img_ho",
+                "filename": "held_out/s2/b.jpg",
+                "scene_id": "scene_ho",
+                "outlet_id": "outlet_ho",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "fail",
+                "split": "held_out",
+                "provenance": "Synthetic unit test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "pending",
+                "annotation": _b2_annotation("fail", held_out_pending=True),
+            },
+        ],
+        "test_cases": [
+            {
+                "case_id": "ho_pending_case",
+                "split": "held_out",
+                "scene_id": "scene_ho",
+                "outlet_id": "outlet_ho",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter wide",
+                "evidence_image_ids": ["img_ho"],
+                "expected_outcome": "fail",
+                "annotation_status": "pending",
+                "annotation": _b2_annotation("fail", held_out_pending=True),
+            }
+        ],
+    }
+    manifest = Batch2Manifest.model_validate(pending_payload)
+    errs = validate_batch2_dataset(manifest, dataset_dir=tmp_path, split="held_out")
+    assert any("pending independent dual-annotator reconciliation" in err for err in errs)
+
+
+def test_batch2_live_safety_guards(tmp_path: Path) -> None:
+    # Cannot run without explicit --live or mocked service
+    with pytest.raises(RuntimeError, match="opt-in"):
+        run_batch2_evaluation(
+            dataset_dir=DEFAULT_BATCH2_DATASET_DIR,
+            split="dev",
+            live=False,
+        )
+
+    # CLI rejects live held_out without --confirm-held-out
+    exit_code = evaluate_main(
+        [
+            "--dataset-dir",
+            str(DEFAULT_BATCH2_DATASET_DIR),
+            "--split",
+            "held_out",
+            "--live",
+        ]
+    )
+    assert exit_code == 1
+
+    # Preflight catches missing Gemini key cleanly before API calls
+    manifest = load_batch2_manifest(DEFAULT_BATCH2_MANIFEST_PATH)
+    live_errs = validate_batch2_dataset(
+        manifest,
+        dataset_dir=DEFAULT_BATCH2_DATASET_DIR,
+        split="dev",
+        settings=Settings(environment="test", gemini_api_key=""),
+        require_live_ready=True,
+    )
+    assert any("AUDITRA_GEMINI_API_KEY" in err for err in live_errs)
+
+
+def test_batch2_split_all_computes_per_rule_and_separate_split_metrics_and_writes_reports(
+    tmp_path: Path,
+) -> None:
+    dataset_dir = tmp_path / "b2_dataset"
+    reports_dir = tmp_path / "b2_reports"
+    _create_jpeg(dataset_dir / "dev/scene_d1/d1.jpg")
+    _create_jpeg(dataset_dir / "dev/scene_d1/d2.jpg")
+    _create_jpeg(dataset_dir / "held_out/scene_h1/h1.jpg")
+    _create_jpeg(dataset_dir / "held_out/scene_h1/ref1.jpg")
+    _create_jpeg(dataset_dir / "held_out/scene_h1/h2.jpg")
+
+    manifest_data = {
+        "dataset_version": "b2-test-v1",
+        "dataset_status": "incomplete",
+        "present_image_count": 4,
+        "images": [
+            {
+                "image_id": "d_img_1",
+                "filename": "dev/scene_d1/d1.jpg",
+                "scene_id": "scene_d1",
+                "outlet_id": "outlet_d1",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "dev",
+                "provenance": "Synthetic JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "image_id": "d_img_2",
+                "filename": "dev/scene_d1/d2.jpg",
+                "scene_id": "scene_d1",
+                "outlet_id": "outlet_d1",
+                "rule_id": "rule_promo_signage_visible",
+                "expected_outcome": "fail",
+                "split": "dev",
+                "provenance": "Synthetic JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("fail"),
+            },
+            {
+                "image_id": "h_img_1",
+                "filename": "held_out/scene_h1/h1.jpg",
+                "scene_id": "scene_h1",
+                "outlet_id": "outlet_h1",
+                "rule_id": "rule_reference_display_match",
+                "expected_outcome": "fail",
+                "split": "held_out",
+                "provenance": "Synthetic JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "reconciled",
+                "reference_image_id": "h_ref_1",
+                "annotation": _b2_annotation("fail", held_out_reconciled=True),
+            },
+            {
+                "image_id": "h_img_2",
+                "filename": "held_out/scene_h1/h2.jpg",
+                "scene_id": "scene_h1",
+                "outlet_id": "outlet_h1",
+                "rule_id": "rule_inspection_area_clean",
+                "expected_outcome": "pass",
+                "split": "held_out",
+                "provenance": "Synthetic JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "reconciled",
+                "annotation": _b2_annotation("pass", held_out_reconciled=True),
+            },
+        ],
+        "reference_images": [
+            {
+                "reference_image_id": "h_ref_1",
+                "filename": "held_out/scene_h1/ref1.jpg",
+                "scene_id": "scene_h1",
+                "outlet_id": "outlet_h1",
+                "split": "held_out",
+                "provenance": "Synthetic reference JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+            }
+        ],
+        "test_cases": [
+            {
+                "case_id": "c_dev_fp",
+                "split": "dev",
+                "scene_id": "scene_d1",
+                "outlet_id": "outlet_d1",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter",
+                "evidence_image_ids": ["d_img_1"],
+                "expected_outcome": "pass",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "case_id": "c_dev_fn",
+                "split": "dev",
+                "scene_id": "scene_d1",
+                "outlet_id": "outlet_d1",
+                "rule_id": "rule_promo_signage_visible",
+                "rule_category": "brand_merchandising",
+                "rule_criterion": "Signage visible",
+                "required_view": "Signage wall",
+                "evidence_image_ids": ["d_img_2"],
+                "expected_outcome": "fail",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("fail"),
+            },
+            {
+                "case_id": "c_dev_prov_err",
+                "split": "dev",
+                "scene_id": "scene_d1",
+                "outlet_id": "outlet_d1",
+                "rule_id": "rule_promo_signage_visible",
+                "rule_category": "brand_merchandising",
+                "rule_criterion": "Signage visible",
+                "required_view": "Signage wall",
+                "evidence_image_ids": ["d_img_2"],
+                "expected_outcome": "fail",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("fail"),
+            },
+            {
+                "case_id": "c_ho_match_ref",
+                "split": "held_out",
+                "scene_id": "scene_h1",
+                "outlet_id": "outlet_h1",
+                "rule_id": "rule_reference_display_match",
+                "rule_category": "visual_merchandising",
+                "rule_criterion": "Match approved reference",
+                "required_view": "Display front",
+                "evidence_image_ids": ["h_img_1"],
+                "reference_image_id": "h_ref_1",
+                "reference_image_required": True,
+                "expected_outcome": "fail",
+                "annotation_status": "reconciled",
+                "annotation": _b2_annotation("fail", held_out_reconciled=True),
+            },
+            {
+                "case_id": "c_ho_schema_err",
+                "split": "held_out",
+                "scene_id": "scene_h1",
+                "outlet_id": "outlet_h1",
+                "rule_id": "rule_inspection_area_clean",
+                "rule_category": "store_hygiene",
+                "rule_criterion": "Area clean",
+                "required_view": "Floor",
+                "evidence_image_ids": ["h_img_2"],
+                "expected_outcome": "pass",
+                "annotation_status": "reconciled",
+                "annotation": _b2_annotation("pass", held_out_reconciled=True),
+            },
+        ],
+    }
+    (dataset_dir / "manifest.json").write_text(json.dumps(manifest_data), encoding="utf-8")
+
+    class _MockMultiRuleAnalyzer:
+        _model = "gemini-4-hydrogen"
+
+        def analyze_multirule(
+            self,
+            job: AnalysisJobInput,
+            *,
+            quality_warnings: list[QualityWarning] | tuple[QualityWarning, ...] = (),
+        ) -> AnalysisJobResult:
+            if job.job_id == "eval_job_c_dev_fp":
+                # False positive: expected pass, actual fail
+                outcome: ProposedOutcome | None = ProposedOutcome.FAIL
+                status = ProcessingStatus.COMPLETED
+                err = None
+                retryable = False
+            elif job.job_id == "eval_job_c_dev_fn":
+                # False negative: expected fail, actual pass
+                outcome = ProposedOutcome.PASS
+                status = ProcessingStatus.COMPLETED
+                err = None
+                retryable = False
+            elif job.job_id == "eval_job_c_dev_prov_err":
+                outcome = None
+                status = ProcessingStatus.PROVIDER_UNAVAILABLE
+                err = "rate_limited"
+                retryable = True
+            elif job.job_id == "eval_job_c_ho_match_ref":
+                assert job.reference_image is not None
+                outcome = ProposedOutcome.FAIL
+                status = ProcessingStatus.COMPLETED
+                err = None
+                retryable = False
+            else:
+                outcome = None
+                status = ProcessingStatus.FAILED
+                err = "malformed_json"
+                retryable = False
+
+            return AnalysisJobResult(
+                finding=ProposedFindingV2(
+                    finding_id=f"fnd_{job.job_id}",
+                    job_id=job.job_id,
+                    audit_id=job.audit_id,
+                    rule_id=job.rule_id,
+                    submission_id=job.submission_id,
+                    submission_version=job.submission_version,
+                    evidence_ids=[item.evidence_id for item in job.evidence_items],
+                    processing_status=status,
+                    proposed_outcome=outcome,
+                    observation="Mocked multi-rule evaluation result.",
+                    quality_warnings=list(quality_warnings),
+                    model_name="gemini-4-hydrogen",
+                    prompt_version=job.prompt_version,
+                ),
+                error_code=err,
+                retryable=retryable,
+                latency_ms=10,
+            )
+
+    service = VisionAnalysisService(
+        settings=Settings(environment="test", gemini_api_key="dummy-key"),
+        analyzer=_MockMultiRuleAnalyzer(),
+    )
+    exit_code = evaluate_main(
+        [
+            "--dataset-dir",
+            str(dataset_dir),
+            "--split",
+            "all",
+            "--output-dir",
+            str(reports_dir),
+        ],
+        service=service,
+    )
+    # Provider / processing errors exist -> exit_code 1
+    assert exit_code == 1
+
+    json_file = reports_dir / "evaluation_results.json"
+    csv_file = reports_dir / "evaluation_results.csv"
+    assert json_file.is_file()
+    assert csv_file.is_file()
+
+    report = Batch2EvaluationReport.model_validate_json(json_file.read_text(encoding="utf-8"))
+    assert report.evaluation_mode == "offline_mocked"
+    assert set(report.splits.keys()) == {"dev", "held_out"}
+
+    dev_overall = report.splits["dev"].overall
+    assert dev_overall.total_cases == 3
+    assert dev_overall.completed_cases == 2
+    assert dev_overall.correct_predictions == 0
+    assert dev_overall.incorrect_predictions == 2
+    assert dev_overall.false_positives == 1
+    assert dev_overall.false_negatives == 1
+    assert dev_overall.provider_failure_count == 1
+    assert dev_overall.provider_failure_rate == 0.3333
+    assert dev_overall.exact_match_accuracy == 0.0
+    assert dev_overall.avg_latency_ms is not None
+    assert "rule_counter_unobstructed" in report.splits["dev"].per_rule
+    assert "rule_promo_signage_visible" in report.splits["dev"].per_rule
+
+    ho_overall = report.splits["held_out"].overall
+    assert ho_overall.total_cases == 2
+    assert ho_overall.completed_cases == 1
+    assert ho_overall.correct_predictions == 1
+    assert ho_overall.processing_error_count == 1
+    assert ho_overall.exact_match_accuracy == 1.0
+    assert ho_overall.schema_validation_success_rate == 0.5
+
+    with csv_file.open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 5
+
+
+def test_batch2_offline_mocked_run_over_committed_dev_seed() -> None:
+    expected_outcomes = {
+        "eval_job_b2_dev_counter_clear": ProposedOutcome.PASS,
+        "eval_job_b2_dev_counter_obstructed": ProposedOutcome.FAIL,
+        "eval_job_b2_dev_counter_cropped": ProposedOutcome.INSUFFICIENT_EVIDENCE,
+        "eval_job_b2_dev_counter_corrected": ProposedOutcome.PASS,
+        "eval_job_b2_dev_counter_blurry": ProposedOutcome.INSUFFICIENT_EVIDENCE,
+        "eval_job_b2_dev_counter_low_light": ProposedOutcome.INSUFFICIENT_EVIDENCE,
+        "eval_job_b2_dev_hygiene_clear_multirule": ProposedOutcome.PASS,
+    }
+
+    class _SeedMockAnalyzer:
+        _model = "gemini-4-hydrogen"
+
+        def analyze_multirule(
+            self,
+            job: AnalysisJobInput,
+            *,
+            quality_warnings: list[QualityWarning] | tuple[QualityWarning, ...] = (),
+        ) -> AnalysisJobResult:
+            return AnalysisJobResult(
+                finding=ProposedFindingV2(
+                    finding_id=f"fnd_{job.job_id}",
+                    job_id=job.job_id,
+                    audit_id=job.audit_id,
+                    rule_id=job.rule_id,
+                    submission_id=job.submission_id,
+                    submission_version=job.submission_version,
+                    evidence_ids=[item.evidence_id for item in job.evidence_items],
+                    processing_status=ProcessingStatus.COMPLETED,
+                    proposed_outcome=expected_outcomes[job.job_id],
+                    observation="Offline mocked seed evaluation response.",
+                    quality_warnings=list(quality_warnings),
+                    model_name="gemini-4-hydrogen",
+                    prompt_version=job.prompt_version,
+                ),
+                error_code=None,
+                retryable=False,
+                latency_ms=1,
+            )
+
+    report = run_batch2_evaluation(
+        dataset_dir=DEFAULT_BATCH2_DATASET_DIR,
+        split="dev",
+        service=VisionAnalysisService(
+            settings=Settings(environment="test", gemini_api_key="dummy-key"),
+            analyzer=_SeedMockAnalyzer(),
+        ),
+    )
+    assert report.evaluation_mode == "offline_mocked"
+    assert report.splits["dev"].overall.total_cases == 7
+    assert report.splits["dev"].overall.completed_cases == 7
+    assert report.splits["dev"].overall.exact_match_accuracy == 1.0
+    by_case = {r.case_id: r for r in report.splits["dev"].results}
+    assert "blurry" in by_case["b2_dev_counter_blurry"].quality_warning_codes
+    assert "too_dark" in by_case["b2_dev_counter_low_light"].quality_warning_codes
+
+
+def _write_minimal_b2_dataset(root: Path, *, dataset_version: str) -> None:
+    _create_jpeg(root / "dev/s1/d.jpg")
+    _create_jpeg(root / "held_out/s2/h.jpg")
+    manifest = {
+        "dataset_version": dataset_version,
+        "dataset_status": "incomplete",
+        "present_image_count": 2,
+        "images": [
+            {
+                "image_id": "img_dev",
+                "filename": "dev/s1/d.jpg",
+                "scene_id": "scene_dev_cli",
+                "outlet_id": "outlet_dev_cli",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "dev",
+                "provenance": "Synthetic CLI path test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "image_id": "img_ho",
+                "filename": "held_out/s2/h.jpg",
+                "scene_id": "scene_ho_cli",
+                "outlet_id": "outlet_ho_cli",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "fail",
+                "split": "held_out",
+                "provenance": "Synthetic CLI path test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "reconciled",
+                "annotation": _b2_annotation("fail", held_out_reconciled=True),
+            },
+        ],
+        "test_cases": [
+            {
+                "case_id": "case_dev",
+                "split": "dev",
+                "scene_id": "scene_dev_cli",
+                "outlet_id": "outlet_dev_cli",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter",
+                "evidence_image_ids": ["img_dev"],
+                "expected_outcome": "pass",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "case_id": "case_ho",
+                "split": "held_out",
+                "scene_id": "scene_ho_cli",
+                "outlet_id": "outlet_ho_cli",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter",
+                "evidence_image_ids": ["img_ho"],
+                "expected_outcome": "fail",
+                "annotation_status": "reconciled",
+                "annotation": _b2_annotation("fail", held_out_reconciled=True),
+            },
+        ],
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_batch2_cli_path_resolution_and_batch1_compatibility(tmp_path: Path) -> None:
+    class _OutcomeByRuleMockAnalyzer:
+        _model = "gemini-4-hydrogen"
+
+        def analyze_multirule(
+            self,
+            job: AnalysisJobInput,
+            *,
+            quality_warnings: list[QualityWarning] | tuple[QualityWarning, ...] = (),
+        ) -> AnalysisJobResult:
+            expected = (
+                ProposedOutcome.FAIL if "case_ho" in job.job_id else ProposedOutcome.PASS
+            )
+            return AnalysisJobResult(
+                finding=ProposedFindingV2(
+                    finding_id=f"fnd_{job.job_id}",
+                    job_id=job.job_id,
+                    audit_id=job.audit_id,
+                    rule_id=job.rule_id,
+                    submission_id=job.submission_id,
+                    submission_version=job.submission_version,
+                    evidence_ids=[item.evidence_id for item in job.evidence_items],
+                    processing_status=ProcessingStatus.COMPLETED,
+                    proposed_outcome=expected,
+                    observation="Mocked CLI evaluation result.",
+                    quality_warnings=list(quality_warnings),
+                    model_name="gemini-4-hydrogen",
+                    prompt_version=job.prompt_version,
+                ),
+                error_code=None,
+                retryable=False,
+                latency_ms=1,
+            )
+
+    custom_photos_dir = tmp_path / "custom_via_photos_dir"
+    explicit_dataset_dir = tmp_path / "explicit_dataset_dir"
+    _write_minimal_b2_dataset(custom_photos_dir, dataset_version="from-photos-dir")
+    _write_minimal_b2_dataset(explicit_dataset_dir, dataset_version="from-dataset-dir")
+
+    service = VisionAnalysisService(
+        settings=Settings(environment="test", gemini_api_key="dummy-key"),
+        analyzer=_OutcomeByRuleMockAnalyzer(),
+    )
+
+    # 1. --photos-dir <custom> --split dev without --dataset-dir uses <custom>
+    exit_photos = evaluate_main(
+        ["--photos-dir", str(custom_photos_dir), "--split", "dev"],
+        service=service,
+    )
+    assert exit_photos == 0
+    photos_report = Batch2EvaluationReport.model_validate_json(
+        (custom_photos_dir / "reports" / "evaluation_results.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert photos_report.dataset_version == "from-photos-dir"
+    assert list(photos_report.splits.keys()) == ["dev"]
+
+    # 2. --dataset-dir takes precedence over --photos-dir, and --split held_out selects held_out
+    exit_explicit = evaluate_main(
+        [
+            "--photos-dir",
+            str(custom_photos_dir),
+            "--dataset-dir",
+            str(explicit_dataset_dir),
+            "--split",
+            "held_out",
+        ],
+        service=service,
+    )
+    assert exit_explicit == 0
+    explicit_report = Batch2EvaluationReport.model_validate_json(
+        (explicit_dataset_dir / "reports" / "evaluation_results.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert explicit_report.dataset_version == "from-dataset-dir"
+    assert list(explicit_report.splits.keys()) == ["held_out"]
+
+    # 3. Default dataset path (--split dev with neither --dataset-dir nor --photos-dir)
+    out_default = tmp_path / "default_reports"
+    default_manifest = load_batch2_manifest(DEFAULT_BATCH2_MANIFEST_PATH)
+    assert default_manifest.dataset_version == "b2-pilot-v0.1"
+    exit_default = evaluate_main(
+        ["--split", "all", "--dataset-dir", str(explicit_dataset_dir), "--output-dir", str(out_default)],
+        service=service,
+    )
+    assert exit_default == 0
+    all_report = Batch2EvaluationReport.model_validate_json(
+        (out_default / "evaluation_results.json").read_text(encoding="utf-8")
+    )
+    assert set(all_report.splits.keys()) == {"dev", "held_out"}
+
+    # 4. Default Batch 1 CLI remains backward-compatible when no Batch 2 flags are passed
+    b1_out = tmp_path / "b1_default_reports"
+    b1_analyzer = _MappingAnalyzer(
+        {
+            f"ev_eval_case_{i}": ProposedFinding(
+                finding_id=f"fnd_b1_{i}",
+                audit_id="aud_2026_12_voltra_s17",
+                rule_id="rule_counter_unobstructed",
+                evidence_id=f"ev_eval_case_{i}",
+                processing_status=ProcessingStatus.COMPLETED,
+                proposed_outcome=outcome,
+                observation="Batch 1 default check.",
+            )
+            for i, outcome in (
+                (1, ProposedOutcome.PASS),
+                (2, ProposedOutcome.FAIL),
+                (3, ProposedOutcome.INSUFFICIENT_EVIDENCE),
+                (4, ProposedOutcome.PASS),
+            )
+        }
+    )
+    assert evaluate_main(["--output-dir", str(b1_out)], analyzer=b1_analyzer) == 0
+    assert (b1_out / "evaluation_report.json").is_file()
+    assert (b1_out / "evaluation_report.csv").is_file()

@@ -1,0 +1,579 @@
+{
+  "dataset_version": "b2-pilot-v0.1",
+  "dataset_status": "incomplete",
+  "target_image_count_min": 60,
+  "target_image_count_max": 100,
+  "present_image_count": 6,
+  "description": "Batch 2 multi-rule pilot evaluation scaffold. Currently contains 6 synthetic counter-scene seed images in dev/ and zero held_out images because real/staged multi-rule dealership assets and independent dual-annotator held_out reviews are not yet collected.",
+  "canonical_rules": [
+    "rule_counter_unobstructed",
+    "rule_promo_signage_visible",
+    "rule_product_display_organized",
+    "rule_promotional_material_present",
+    "rule_inspection_area_clean",
+    "rule_reference_display_match"
+  ],
+  "images": [
+    {
+      "image_id": "b2_img_counter_01_clear",
+      "filename": "dev/scene_synth_counter_01/clear_counter.jpg",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "expected_outcome": "pass",
+      "split": "dev",
+      "provenance": "AI-generated synthetic retail sample copied from backend/evaluation/counter_photos/clear_counter.jpg (1344x756 JPEG, no people, faces, or PII).",
+      "license": "project-internal-synthetic-test-asset",
+      "image_type": "synthetic",
+      "annotation_status": "annotated_single",
+      "reference_image_id": null,
+      "related_image_ids": [
+        "b2_img_counter_01_low_light"
+      ],
+      "scenario_tags": [
+        "compliant"
+      ],
+      "annotation": {
+        "expected_outcome": "pass",
+        "supporting_evidence": "Full checkout counter surface and customer floor approach are unobstructed.",
+        "known_visual_limitations": "Synthetic image; cannot verify off-camera aisle sections.",
+        "annotation_source": "internal_dev_seed_batch1_parity",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "image_id": "b2_img_counter_01_obstructed",
+      "filename": "dev/scene_synth_counter_01/obstructed_counter.jpg",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "expected_outcome": "fail",
+      "split": "dev",
+      "provenance": "AI-generated synthetic retail sample copied from backend/evaluation/counter_photos/obstructed_counter.jpg (1344x756 JPEG, no people, faces, or PII).",
+      "license": "project-internal-synthetic-test-asset",
+      "image_type": "synthetic",
+      "annotation_status": "annotated_single",
+      "reference_image_id": null,
+      "related_image_ids": [
+        "b2_img_counter_01_corrected",
+        "b2_img_counter_01_blurry"
+      ],
+      "scenario_tags": [
+        "non_compliant",
+        "corrected_pair_before"
+      ],
+      "annotation": {
+        "expected_outcome": "fail",
+        "supporting_evidence": "Stacked cardboard boxes, standee, and cables visibly block the customer approach path.",
+        "known_visual_limitations": "Synthetic image; occlusion hides small portion behind boxes.",
+        "annotation_source": "internal_dev_seed_batch1_parity",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "image_id": "b2_img_counter_01_cropped",
+      "filename": "dev/scene_synth_counter_01/cropped_approach.jpg",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "expected_outcome": "insufficient_evidence",
+      "split": "dev",
+      "provenance": "AI-generated synthetic retail sample copied from backend/evaluation/counter_photos/cropped_approach.jpg (1344x756 JPEG, no people, faces, or PII).",
+      "license": "project-internal-synthetic-test-asset",
+      "image_type": "synthetic",
+      "annotation_status": "annotated_single",
+      "reference_image_id": null,
+      "related_image_ids": [],
+      "scenario_tags": [
+        "partially_cropped",
+        "missing_required_view"
+      ],
+      "annotation": {
+        "expected_outcome": "insufficient_evidence",
+        "supporting_evidence": "Photo is cropped above floor level and does not show the required customer approach path.",
+        "known_visual_limitations": "Missing lower framing prevents pass/fail conclusion.",
+        "annotation_source": "internal_dev_seed_batch1_parity",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "image_id": "b2_img_counter_01_corrected",
+      "filename": "dev/scene_synth_counter_01/corrected_counter.jpg",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "expected_outcome": "pass",
+      "split": "dev",
+      "provenance": "AI-generated synthetic retail edit copied from backend/evaluation/counter_photos/corrected_counter.jpg with obstructions removed (1344x756 JPEG, no people, faces, or PII).",
+      "license": "project-internal-synthetic-test-asset",
+      "image_type": "synthetic",
+      "annotation_status": "annotated_single",
+      "reference_image_id": null,
+      "related_image_ids": [
+        "b2_img_counter_01_obstructed"
+      ],
+      "scenario_tags": [
+        "compliant",
+        "corrected_pair_after"
+      ],
+      "annotation": {
+        "expected_outcome": "pass",
+        "supporting_evidence": "Same counter layout with previously present boxes, standee, and cables removed.",
+        "known_visual_limitations": "Synthetic corrected scene; side corridors remain off-camera.",
+        "annotation_source": "internal_dev_seed_batch1_parity",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "image_id": "b2_img_counter_01_blurry",
+      "filename": "dev/scene_synth_counter_01/obstructed_counter_blurry.jpg",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "expected_outcome": "insufficient_evidence",
+      "split": "dev",
+      "provenance": "Deterministic Pillow GaussianBlur(radius=4.5) synthetic derivative of obstructed_counter.jpg (dev/ only).",
+      "license": "project-internal-synthetic-test-asset",
+      "image_type": "synthetic",
+      "annotation_status": "annotated_single",
+      "reference_image_id": null,
+      "related_image_ids": [
+        "b2_img_counter_01_obstructed"
+      ],
+      "scenario_tags": [
+        "blurred"
+      ],
+      "annotation": {
+        "expected_outcome": "insufficient_evidence",
+        "supporting_evidence": "Severe synthetic Gaussian blur degrades edge detail and triggers local blurry quality warning.",
+        "known_visual_limitations": "Heavy synthetic motion/focus blur obscures fine floor objects.",
+        "annotation_source": "internal_dev_quality_stress_seed",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "image_id": "b2_img_counter_01_low_light",
+      "filename": "dev/scene_synth_counter_01/clear_counter_low_light.jpg",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "expected_outcome": "insufficient_evidence",
+      "split": "dev",
+      "provenance": "Deterministic Pillow Brightness(0.18x) synthetic derivative of clear_counter.jpg (dev/ only).",
+      "license": "project-internal-synthetic-test-asset",
+      "image_type": "synthetic",
+      "annotation_status": "annotated_single",
+      "reference_image_id": null,
+      "related_image_ids": [
+        "b2_img_counter_01_clear"
+      ],
+      "scenario_tags": [
+        "low_light"
+      ],
+      "annotation": {
+        "expected_outcome": "insufficient_evidence",
+        "supporting_evidence": "Severe synthetic underexposure darkens floor shadows and triggers too_dark quality warning.",
+        "known_visual_limitations": "Low luminance obscures dark floor debris or thin cables.",
+        "annotation_source": "internal_dev_quality_stress_seed",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    }
+  ],
+  "reference_images": [],
+  "test_cases": [
+    {
+      "case_id": "b2_dev_counter_clear",
+      "split": "dev",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "rule_version": "1.0",
+      "rule_category": "store_operations",
+      "rule_criterion": "The entire checkout and service counter surface and its direct customer approach path must remain clear of boxes, promotional standees, loose cables, and temporary clutter.",
+      "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+      "na_eligible": false,
+      "evidence_image_ids": [
+        "b2_img_counter_01_clear"
+      ],
+      "reference_image_id": null,
+      "reference_image_required": false,
+      "expected_outcome": "pass",
+      "scenario_tags": [
+        "compliant"
+      ],
+      "annotation_status": "annotated_single",
+      "annotation": {
+        "expected_outcome": "pass",
+        "supporting_evidence": "Counter surface and approach path are visibly clear.",
+        "known_visual_limitations": "Synthetic image; cannot inspect rear storage.",
+        "annotation_source": "internal_dev_seed_batch1_parity",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "case_id": "b2_dev_counter_obstructed",
+      "split": "dev",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "rule_version": "1.0",
+      "rule_category": "store_operations",
+      "rule_criterion": "The entire checkout and service counter surface and its direct customer approach path must remain clear of boxes, promotional standees, loose cables, and temporary clutter.",
+      "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+      "na_eligible": false,
+      "evidence_image_ids": [
+        "b2_img_counter_01_obstructed"
+      ],
+      "reference_image_id": null,
+      "reference_image_required": false,
+      "expected_outcome": "fail",
+      "scenario_tags": [
+        "non_compliant",
+        "corrected_pair_before"
+      ],
+      "annotation_status": "annotated_single",
+      "annotation": {
+        "expected_outcome": "fail",
+        "supporting_evidence": "Stacked boxes, standee, and cables visibly block customer approach.",
+        "known_visual_limitations": "Synthetic image; background aisle partially occluded by boxes.",
+        "annotation_source": "internal_dev_seed_batch1_parity",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "case_id": "b2_dev_counter_cropped",
+      "split": "dev",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "rule_version": "1.0",
+      "rule_category": "store_operations",
+      "rule_criterion": "The entire checkout and service counter surface and its direct customer approach path must remain clear of boxes, promotional standees, loose cables, and temporary clutter.",
+      "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+      "na_eligible": false,
+      "evidence_image_ids": [
+        "b2_img_counter_01_cropped"
+      ],
+      "reference_image_id": null,
+      "reference_image_required": false,
+      "expected_outcome": "insufficient_evidence",
+      "scenario_tags": [
+        "partially_cropped",
+        "missing_required_view"
+      ],
+      "annotation_status": "annotated_single",
+      "annotation": {
+        "expected_outcome": "insufficient_evidence",
+        "supporting_evidence": "Cropped framing hides the customer floor approach.",
+        "known_visual_limitations": "Lower frame excluded.",
+        "annotation_source": "internal_dev_seed_batch1_parity",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "case_id": "b2_dev_counter_corrected",
+      "split": "dev",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "rule_version": "1.0",
+      "rule_category": "store_operations",
+      "rule_criterion": "The entire checkout and service counter surface and its direct customer approach path must remain clear of boxes, promotional standees, loose cables, and temporary clutter.",
+      "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+      "na_eligible": false,
+      "evidence_image_ids": [
+        "b2_img_counter_01_corrected"
+      ],
+      "reference_image_id": null,
+      "reference_image_required": false,
+      "expected_outcome": "pass",
+      "scenario_tags": [
+        "compliant",
+        "corrected_pair_after"
+      ],
+      "annotation_status": "annotated_single",
+      "annotation": {
+        "expected_outcome": "pass",
+        "supporting_evidence": "Obstructions from earlier scene have been removed.",
+        "known_visual_limitations": "Synthetic image.",
+        "annotation_source": "internal_dev_seed_batch1_parity",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "case_id": "b2_dev_counter_blurry",
+      "split": "dev",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "rule_version": "1.0",
+      "rule_category": "store_operations",
+      "rule_criterion": "The entire checkout and service counter surface and its direct customer approach path must remain clear of boxes, promotional standees, loose cables, and temporary clutter.",
+      "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+      "na_eligible": false,
+      "evidence_image_ids": [
+        "b2_img_counter_01_blurry"
+      ],
+      "reference_image_id": null,
+      "reference_image_required": false,
+      "expected_outcome": "insufficient_evidence",
+      "scenario_tags": [
+        "blurred"
+      ],
+      "annotation_status": "annotated_single",
+      "annotation": {
+        "expected_outcome": "insufficient_evidence",
+        "supporting_evidence": "Severe synthetic Gaussian blur impairs visibility of fine hazards.",
+        "known_visual_limitations": "Blur prevents reliable floor verification.",
+        "annotation_source": "internal_dev_quality_stress_seed",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "case_id": "b2_dev_counter_low_light",
+      "split": "dev",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_counter_unobstructed",
+      "rule_version": "1.0",
+      "rule_category": "store_operations",
+      "rule_criterion": "The entire checkout and service counter surface and its direct customer approach path must remain clear of boxes, promotional standees, loose cables, and temporary clutter.",
+      "required_view": "Full checkout counter and unobstructed customer approach captured in one frame.",
+      "na_eligible": false,
+      "evidence_image_ids": [
+        "b2_img_counter_01_low_light"
+      ],
+      "reference_image_id": null,
+      "reference_image_required": false,
+      "expected_outcome": "insufficient_evidence",
+      "scenario_tags": [
+        "low_light"
+      ],
+      "annotation_status": "annotated_single",
+      "annotation": {
+        "expected_outcome": "insufficient_evidence",
+        "supporting_evidence": "Severe underexposure hides approach path floor detail.",
+        "known_visual_limitations": "Low-light noise/darkness hides dark obstacles.",
+        "annotation_source": "internal_dev_quality_stress_seed",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    },
+    {
+      "case_id": "b2_dev_hygiene_clear_multirule",
+      "split": "dev",
+      "scene_id": "scene_synth_counter_01",
+      "outlet_id": "outlet_synth_01",
+      "rule_id": "rule_inspection_area_clean",
+      "rule_version": "1.0",
+      "rule_category": "store_hygiene",
+      "rule_criterion": "Floors, glass partitions, and customer-facing surfaces in the designated inspection area must be visibly clean and free of trash, spills, or heavy dust.",
+      "required_view": "Unobstructed wide view covering the floor and primary customer-facing surfaces of the inspection area.",
+      "na_eligible": false,
+      "evidence_image_ids": [
+        "b2_img_counter_01_clear"
+      ],
+      "reference_image_id": null,
+      "reference_image_required": false,
+      "expected_outcome": "pass",
+      "scenario_tags": [
+        "compliant",
+        "multi_rule"
+      ],
+      "annotation_status": "annotated_single",
+      "annotation": {
+        "expected_outcome": "pass",
+        "supporting_evidence": "Tile floor and counter surface show no visible trash, spills, or debris.",
+        "known_visual_limitations": "Cannot verify odors or microscopic residue.",
+        "annotation_source": "internal_dev_seed_batch1_parity",
+        "annotator_1": null,
+        "annotator_2": null,
+        "agreement": null,
+        "reconciliation_decision": null,
+        "reconciliation_rationale": null
+      }
+    }
+  ],
+  "missing_assets": [
+    {
+      "rule_id": "rule_counter_unobstructed",
+      "split": "dev",
+      "needed_count": 8,
+      "required_scenarios": [
+        "ambiguous_reflection_needs_review",
+        "duplicate_photo_submission",
+        "real_dealership_counters"
+      ],
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_counter_unobstructed",
+      "split": "held_out",
+      "needed_count": 8,
+      "required_scenarios": [
+        "disjoint_outlets_compliant",
+        "non_compliant",
+        "cropped",
+        "corrected_pair"
+      ],
+      "annotation_status": "pending",
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_promo_signage_visible",
+      "split": "dev",
+      "needed_count": 6,
+      "required_scenarios": [
+        "compliant",
+        "missing_or_fallen_signage",
+        "cropped_signage",
+        "glare_needs_review"
+      ],
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_promo_signage_visible",
+      "split": "held_out",
+      "needed_count": 6,
+      "required_scenarios": [
+        "disjoint_outlets_dual_annotated"
+      ],
+      "annotation_status": "pending",
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_product_display_organized",
+      "split": "dev",
+      "needed_count": 6,
+      "required_scenarios": [
+        "compliant",
+        "disheveled_tangled_cables",
+        "blurry_shelf",
+        "mid_restock_needs_review"
+      ],
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_product_display_organized",
+      "split": "held_out",
+      "needed_count": 6,
+      "required_scenarios": [
+        "disjoint_outlets_dual_annotated"
+      ],
+      "annotation_status": "pending",
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_promotional_material_present",
+      "split": "dev",
+      "needed_count": 6,
+      "required_scenarios": [
+        "compliant_standee_tent_card",
+        "empty_zone_fail",
+        "missing_required_view",
+        "corrected_pair"
+      ],
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_promotional_material_present",
+      "split": "held_out",
+      "needed_count": 6,
+      "required_scenarios": [
+        "disjoint_outlets_dual_annotated"
+      ],
+      "annotation_status": "pending",
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_inspection_area_clean",
+      "split": "dev",
+      "needed_count": 5,
+      "required_scenarios": [
+        "spills_or_debris_fail",
+        "low_light",
+        "glare_vs_stain_needs_review"
+      ],
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_inspection_area_clean",
+      "split": "held_out",
+      "needed_count": 6,
+      "required_scenarios": [
+        "disjoint_outlets_dual_annotated"
+      ],
+      "annotation_status": "pending",
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_reference_display_match",
+      "split": "dev",
+      "needed_count": 6,
+      "required_scenarios": [
+        "reference_match_pass",
+        "reference_mismatch_fail",
+        "severe_angle_insufficient_evidence",
+        "approved_reference_image_pairs"
+      ],
+      "status": "missing"
+    },
+    {
+      "rule_id": "rule_reference_display_match",
+      "split": "held_out",
+      "needed_count": 6,
+      "required_scenarios": [
+        "disjoint_outlets_dual_annotated_with_references"
+      ],
+      "annotation_status": "pending",
+      "status": "missing"
+    }
+  ]
+}

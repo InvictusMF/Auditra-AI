@@ -1,9 +1,13 @@
-"""Gemini-backed implementation of the Batch 1 VisionAnalyzer contract."""
+"""Gemini-backed implementation of Batch 1 VisionAnalyzer and Batch 2 multi-rule analysis."""
 
 from __future__ import annotations
 
 import base64
+from collections.abc import Sequence
+from datetime import datetime, timezone
 import json
+import logging
+import time
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -17,11 +21,23 @@ from pydantic import BaseModel, Field, ValidationError
 
 from auditra.config import Settings, get_settings
 from auditra.vision.contracts import (
+    AnalysisJobInput,
+    AnalysisJobResult,
     AnalysisRequest,
+    BoundingRegion,
     ProcessingStatus,
     ProposedFinding,
+    ProposedFindingV2,
     ProposedOutcome,
+    QualityWarning,
 )
+from auditra.vision.prompts import (
+    UnsupportedPromptVersionError,
+    build_multirule_prompt,
+)
+from auditra.vision.rules import validate_job_rule_inputs
+
+logger = logging.getLogger(__name__)
 
 MAX_OBSERVATION_LENGTH = 500
 
@@ -40,10 +56,30 @@ Return JSON matching the requested schema with:
 
 
 class _GeminiVisionPayload(BaseModel):
-    """Structured JSON payload expected from Gemini."""
+    """Structured JSON payload expected from Gemini for Batch 1 single-image calls."""
 
     proposed_outcome: ProposedOutcome
     observation: str = Field(min_length=1, max_length=MAX_OBSERVATION_LENGTH)
+
+
+class _GeminiBoundingRegionPayload(BaseModel):
+    """Schema passed to Gemini for optional bounding regions (validated per item)."""
+
+    evidence_id: str
+    label: str
+    x_min: float
+    y_min: float
+    x_max: float
+    y_max: float
+
+
+class _GeminiMultiRulePayload(BaseModel):
+    """Structured JSON payload expected from Gemini for Batch 2 multi-rule calls."""
+
+    proposed_outcome: ProposedOutcome
+    observation: str = Field(min_length=1, max_length=MAX_OBSERVATION_LENGTH)
+    evidence_ids: list[str] = Field(default_factory=list)
+    bounding_regions: list[_GeminiBoundingRegionPayload] = Field(default_factory=list)
 
 
 class InteractionsResourceProtocol(Protocol):
@@ -105,6 +141,32 @@ def _extract_status_code(exc: Exception) -> int | None:
     return None
 
 
+def _is_quota_exhausted_message(message: str) -> bool:
+    lowered = message.lower()
+    return any(
+        token in lowered
+        for token in (
+            "quota",
+            "billing",
+            "insufficient_quota",
+            "resource_exhausted",
+            "resource exhausted",
+        )
+    )
+
+
+def _is_unsupported_model_error(status_code: int | None, message: str) -> bool:
+    if status_code == 404:
+        return True
+    if status_code == 400:
+        lowered = message.lower()
+        return "model" in lowered and any(
+            token in lowered
+            for token in ("not found", "unsupported", "not supported", "unknown")
+        )
+    return False
+
+
 class GeminiVisionAnalyzer:
     """Synchronous Gemini adapter conforming to `auditra.vision.contracts.VisionAnalyzer`."""
 
@@ -160,18 +222,19 @@ class GeminiVisionAnalyzer:
             advisory_only=True,
         )
 
-    def _classify_exception(
-        self, request: AnalysisRequest, exc: Exception
-    ) -> ProposedFinding:
+    def _classify_exception_details(
+        self, exc: Exception
+    ) -> tuple[ProcessingStatus, str, bool, str, str]:
+        """Classify provider/SDK exceptions into (status, error_code, retryable, observation, fallback)."""
         if isinstance(exc, genai_errors.ContinuationInterruptedError):
             if isinstance(exc.__cause__, Exception):
-                return self._classify_exception(request, exc.__cause__)
-            return self._build_finding(
-                request,
-                processing_status=ProcessingStatus.PROVIDER_UNAVAILABLE,
-                proposed_outcome=None,
-                observation="Vision provider stream was interrupted before completion; please retry.",
-                fallback_observation="Vision provider stream interrupted.",
+                return self._classify_exception_details(exc.__cause__)
+            return (
+                ProcessingStatus.PROVIDER_UNAVAILABLE,
+                "service_unavailable",
+                True,
+                "Vision provider stream was interrupted before completion; please retry.",
+                "Vision provider stream interrupted.",
             )
 
         if isinstance(
@@ -183,12 +246,12 @@ class GeminiVisionAnalyzer:
                 interactions_errors.APITimeoutError,
             ),
         ):
-            return self._build_finding(
-                request,
-                processing_status=ProcessingStatus.PROVIDER_UNAVAILABLE,
-                proposed_outcome=None,
-                observation="Vision provider request timed out before returning an analysis.",
-                fallback_observation="Vision provider request timed out.",
+            return (
+                ProcessingStatus.PROVIDER_UNAVAILABLE,
+                "timeout",
+                True,
+                "Vision provider request timed out before returning an analysis.",
+                "Vision provider request timed out.",
             )
 
         if isinstance(
@@ -202,12 +265,12 @@ class GeminiVisionAnalyzer:
                 interactions_errors.APIConnectionError,
             ),
         ):
-            return self._build_finding(
-                request,
-                processing_status=ProcessingStatus.PROVIDER_UNAVAILABLE,
-                proposed_outcome=None,
-                observation="Vision provider could not be reached due to a network error.",
-                fallback_observation="Vision provider network error.",
+            return (
+                ProcessingStatus.PROVIDER_UNAVAILABLE,
+                "network_error",
+                True,
+                "Vision provider could not be reached due to a network error.",
+                "Vision provider network error.",
             )
 
         if isinstance(
@@ -217,12 +280,12 @@ class GeminiVisionAnalyzer:
                 interactions_errors.APIResponseValidationError,
             ),
         ):
-            return self._build_finding(
-                request,
-                processing_status=ProcessingStatus.FAILED,
-                proposed_outcome=None,
-                observation="Vision provider returned an unexpected response structure.",
-                fallback_observation="Malformed vision provider response.",
+            return (
+                ProcessingStatus.FAILED,
+                "malformed_json",
+                False,
+                "Vision provider returned an unexpected response structure.",
+                "Malformed vision provider response.",
             )
 
         if isinstance(
@@ -235,44 +298,83 @@ class GeminiVisionAnalyzer:
             ),
         ):
             status_code = _extract_status_code(exc)
+            message = f"{getattr(exc, 'message', '')} {exc}"
             if status_code == 429:
-                return self._build_finding(
-                    request,
-                    processing_status=ProcessingStatus.PROVIDER_UNAVAILABLE,
-                    proposed_outcome=None,
-                    observation="Vision provider quota or rate limit was exceeded; try again later.",
-                    fallback_observation="Vision provider quota exhausted.",
+                if _is_quota_exhausted_message(message):
+                    return (
+                        ProcessingStatus.PROVIDER_UNAVAILABLE,
+                        "quota_exhausted",
+                        False,
+                        "Vision provider quota was exhausted; check API quota or billing.",
+                        "Vision provider quota exhausted.",
+                    )
+                return (
+                    ProcessingStatus.PROVIDER_UNAVAILABLE,
+                    "rate_limited",
+                    True,
+                    "Vision provider rate limit was exceeded; please retry shortly.",
+                    "Vision provider rate limited.",
                 )
             if status_code in {401, 403}:
-                return self._build_finding(
-                    request,
-                    processing_status=ProcessingStatus.PROVIDER_UNAVAILABLE,
-                    proposed_outcome=None,
-                    observation="Vision provider credentials were rejected; check API key configuration.",
-                    fallback_observation="Vision provider authentication failed.",
+                return (
+                    ProcessingStatus.PROVIDER_UNAVAILABLE,
+                    "auth_error",
+                    False,
+                    "Vision provider credentials were rejected; check API key configuration.",
+                    "Vision provider authentication failed.",
                 )
-            if status_code == 408 or status_code is None or status_code >= 500:
-                return self._build_finding(
-                    request,
-                    processing_status=ProcessingStatus.PROVIDER_UNAVAILABLE,
-                    proposed_outcome=None,
-                    observation="Vision provider is temporarily unavailable; please retry analysis.",
-                    fallback_observation="Vision provider unavailable.",
+            if _is_unsupported_model_error(status_code, message):
+                return (
+                    ProcessingStatus.PROVIDER_UNAVAILABLE,
+                    "unsupported_model",
+                    False,
+                    "Configured vision model is unsupported or unavailable.",
+                    "Unsupported vision model.",
                 )
-            return self._build_finding(
-                request,
-                processing_status=ProcessingStatus.FAILED,
-                proposed_outcome=None,
-                observation=f"Vision provider rejected the analysis request (HTTP {status_code}).",
-                fallback_observation="Vision analysis request failed.",
+            if status_code == 408:
+                return (
+                    ProcessingStatus.PROVIDER_UNAVAILABLE,
+                    "timeout",
+                    True,
+                    "Vision provider request timed out before returning an analysis.",
+                    "Vision provider request timed out.",
+                )
+            if status_code is None or status_code >= 500:
+                return (
+                    ProcessingStatus.PROVIDER_UNAVAILABLE,
+                    "service_unavailable",
+                    True,
+                    "Vision provider is temporarily unavailable; please retry analysis.",
+                    "Vision provider unavailable.",
+                )
+            return (
+                ProcessingStatus.FAILED,
+                "invalid_image",
+                False,
+                f"Vision provider rejected the analysis request (HTTP {status_code}).",
+                "Vision analysis request failed.",
             )
 
+        return (
+            ProcessingStatus.FAILED,
+            "internal_error",
+            False,
+            "Vision analysis failed due to an unexpected processing error.",
+            "Vision analysis failed.",
+        )
+
+    def _classify_exception(
+        self, request: AnalysisRequest, exc: Exception
+    ) -> ProposedFinding:
+        processing_status, _error_code, _retryable, observation, fallback = (
+            self._classify_exception_details(exc)
+        )
         return self._build_finding(
             request,
-            processing_status=ProcessingStatus.FAILED,
+            processing_status=processing_status,
             proposed_outcome=None,
-            observation="Vision analysis failed due to an unexpected processing error.",
-            fallback_observation="Vision analysis failed.",
+            observation=observation,
+            fallback_observation=fallback,
         )
 
     def _parse_interaction_response(
@@ -396,3 +498,377 @@ class GeminiVisionAnalyzer:
             return self._classify_exception(request, exc)
 
         return self._parse_interaction_response(request, interaction)
+
+    def _build_v2_result(
+        self,
+        job: AnalysisJobInput,
+        *,
+        processing_status: ProcessingStatus,
+        proposed_outcome: ProposedOutcome | None,
+        observation: str,
+        fallback_observation: str,
+        evidence_ids: list[str] | None = None,
+        bounding_regions: list[BoundingRegion] | None = None,
+        quality_warnings: Sequence[QualityWarning] = (),
+        model_name: str | None = None,
+        error_code: str | None = None,
+        retryable: bool = False,
+        started_at: float | None = None,
+    ) -> AnalysisJobResult:
+        latency_ms = (
+            max(0, int((time.monotonic() - started_at) * 1000))
+            if started_at is not None
+            else None
+        )
+        finding = ProposedFindingV2(
+            finding_id=_new_finding_id(),
+            job_id=job.job_id,
+            audit_id=job.audit_id,
+            rule_id=job.rule_id,
+            submission_id=job.submission_id,
+            submission_version=job.submission_version,
+            evidence_ids=(
+                evidence_ids
+                if evidence_ids is not None
+                else [item.evidence_id for item in job.evidence_items]
+            ),
+            processing_status=processing_status,
+            proposed_outcome=proposed_outcome,
+            observation=_normalize_observation(observation, fallback_observation),
+            bounding_regions=bounding_regions if bounding_regions is not None else [],
+            quality_warnings=list(quality_warnings),
+            advisory_only=True,
+            model_name=model_name,
+            prompt_version=job.prompt_version,
+            completed_at=datetime.now(timezone.utc),
+        )
+        return AnalysisJobResult(
+            finding=finding,
+            error_code=error_code,
+            retryable=retryable,
+            latency_ms=latency_ms,
+        )
+
+    def _parse_multirule_response(
+        self,
+        job: AnalysisJobInput,
+        interaction: Any,
+        *,
+        effective_model: str,
+        quality_warnings: Sequence[QualityWarning],
+        started_at: float,
+    ) -> AnalysisJobResult:
+        interaction_status = getattr(interaction, "status", None)
+        if interaction_status in {"failed", "cancelled"}:
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.PROVIDER_UNAVAILABLE,
+                proposed_outcome=None,
+                observation=f"Vision provider interaction ended with status '{interaction_status}'.",
+                fallback_observation="Vision provider interaction failed.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="service_unavailable",
+                retryable=True,
+                started_at=started_at,
+            )
+
+        raw_text = getattr(interaction, "output_text", None)
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.FAILED,
+                proposed_outcome=None,
+                observation="Vision provider returned an empty response.",
+                fallback_observation="Vision provider returned an empty response.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="empty_output",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        cleaned_json = _strip_markdown_fences(raw_text)
+        try:
+            decoded = json.loads(cleaned_json)
+        except json.JSONDecodeError:
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.FAILED,
+                proposed_outcome=None,
+                observation="Vision provider returned malformed JSON output.",
+                fallback_observation="Malformed JSON output.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="malformed_json",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        if not isinstance(decoded, dict):
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.FAILED,
+                proposed_outcome=None,
+                observation="Vision provider returned a non-object JSON payload.",
+                fallback_observation="Malformed JSON payload.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="malformed_json",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        authorized_ids = {item.evidence_id for item in job.evidence_items}
+        raw_evidence_ids = decoded.get("evidence_ids")
+        if raw_evidence_ids is not None:
+            if not isinstance(raw_evidence_ids, list) or not all(
+                isinstance(item, str) and item.strip() for item in raw_evidence_ids
+            ):
+                return self._build_v2_result(
+                    job,
+                    processing_status=ProcessingStatus.FAILED,
+                    proposed_outcome=None,
+                    observation="Vision provider returned malformed evidence_ids list.",
+                    fallback_observation="Invalid evidence_ids list.",
+                    quality_warnings=quality_warnings,
+                    model_name=effective_model,
+                    error_code="schema_validation_failed",
+                    retryable=False,
+                    started_at=started_at,
+                )
+            for ev_id in raw_evidence_ids:
+                if ev_id not in authorized_ids:
+                    return self._build_v2_result(
+                        job,
+                        processing_status=ProcessingStatus.FAILED,
+                        proposed_outcome=None,
+                        observation="Vision provider referenced an unauthorized evidence_id.",
+                        fallback_observation="Unauthorized evidence reference.",
+                        quality_warnings=quality_warnings,
+                        model_name=effective_model,
+                        error_code="invalid_evidence_ref",
+                        retryable=False,
+                        started_at=started_at,
+                    )
+
+        raw_regions = decoded.get("bounding_regions")
+        if raw_regions is not None and not isinstance(raw_regions, list):
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.FAILED,
+                proposed_outcome=None,
+                observation="Vision provider returned a non-list bounding_regions field.",
+                fallback_observation="Invalid bounding_regions payload.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="schema_validation_failed",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        for region_item in raw_regions or []:
+            if isinstance(region_item, dict):
+                region_ev_id = region_item.get("evidence_id")
+                if isinstance(region_ev_id, str) and region_ev_id not in authorized_ids:
+                    return self._build_v2_result(
+                        job,
+                        processing_status=ProcessingStatus.FAILED,
+                        proposed_outcome=None,
+                        observation="Vision provider bounding region referenced an unauthorized evidence_id.",
+                        fallback_observation="Unauthorized bounding region reference.",
+                        quality_warnings=quality_warnings,
+                        model_name=effective_model,
+                        error_code="invalid_evidence_ref",
+                        retryable=False,
+                        started_at=started_at,
+                    )
+
+        raw_observation = decoded.get("observation")
+        if not isinstance(raw_observation, str) or not raw_observation.strip():
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.FAILED,
+                proposed_outcome=None,
+                observation="Vision provider omitted a valid observation message.",
+                fallback_observation="Missing observation message.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="schema_validation_failed",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        try:
+            validated_outcome = ProposedOutcome(decoded.get("proposed_outcome"))
+        except ValueError:
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.FAILED,
+                proposed_outcome=None,
+                observation="Vision provider returned an invalid proposed_outcome value.",
+                fallback_observation="Invalid proposed_outcome value.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="schema_validation_failed",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        if raw_evidence_ids:
+            deduped_ids = list(dict.fromkeys(raw_evidence_ids))
+        else:
+            deduped_ids = [item.evidence_id for item in job.evidence_items]
+
+        valid_regions: list[BoundingRegion] = []
+        for region_item in raw_regions or []:
+            try:
+                region = BoundingRegion.model_validate(region_item)
+            except ValidationError:
+                logger.warning(
+                    "Dropped invalid bounding region for job_id=%s rule_id=%s",
+                    job.job_id,
+                    job.rule_id,
+                )
+                continue
+            if region.evidence_id not in deduped_ids:
+                deduped_ids.append(region.evidence_id)
+            valid_regions.append(region)
+
+        return self._build_v2_result(
+            job,
+            processing_status=ProcessingStatus.COMPLETED,
+            proposed_outcome=validated_outcome,
+            observation=raw_observation,
+            fallback_observation="Vision analysis completed.",
+            evidence_ids=deduped_ids,
+            bounding_regions=valid_regions,
+            quality_warnings=quality_warnings,
+            model_name=effective_model,
+            error_code=None,
+            retryable=False,
+            started_at=started_at,
+        )
+
+    def analyze_multirule(
+        self,
+        job: AnalysisJobInput,
+        *,
+        quality_warnings: Sequence[QualityWarning] = (),
+    ) -> AnalysisJobResult:
+        """Analyze a dynamic multi-rule job synchronously with zero internal retries."""
+        started_at = time.monotonic()
+        effective_model = (
+            job.model_name.strip()
+            if isinstance(job.model_name, str) and job.model_name.strip()
+            else self._model
+        )
+
+        rule_error = validate_job_rule_inputs(job)
+        if rule_error == "missing_reference_image":
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.FAILED,
+                proposed_outcome=None,
+                observation=(
+                    "Rule requires an approved reference image for comparison, "
+                    "but none was provided in the job input."
+                ),
+                fallback_observation="Missing required reference image.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="missing_reference_image",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        if not job.evidence_items:
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.COMPLETED,
+                proposed_outcome=ProposedOutcome.INSUFFICIENT_EVIDENCE,
+                observation=(
+                    "No authorized evidence photographs were provided for this rule, "
+                    "so compliance cannot be verified."
+                ),
+                fallback_observation="No evidence photographs provided.",
+                evidence_ids=[],
+                bounding_regions=[],
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code=None,
+                retryable=False,
+                started_at=started_at,
+            )
+
+        try:
+            built = build_multirule_prompt(job, quality_warnings=quality_warnings)
+        except UnsupportedPromptVersionError as exc:
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.FAILED,
+                proposed_outcome=None,
+                observation=str(exc),
+                fallback_observation="Unsupported prompt version.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="unsupported_prompt_version",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        client = self._get_client()
+        if client is None:
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.PROVIDER_UNAVAILABLE,
+                proposed_outcome=None,
+                observation=(
+                    "Gemini API credentials are not configured; set "
+                    "AUDITRA_GEMINI_API_KEY to run vision analysis."
+                ),
+                fallback_observation="Gemini API credentials are not configured.",
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code="missing_credentials",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        try:
+            interaction = client.interactions.create(
+                model=effective_model,
+                system_instruction=built.system_instruction,
+                input=built.input_parts,
+                store=False,
+                timeout=float(self._timeout_seconds),
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": _GeminiMultiRulePayload.model_json_schema(),
+                },
+            )
+        except Exception as exc:
+            processing_status, error_code, retryable, observation, fallback = (
+                self._classify_exception_details(exc)
+            )
+            return self._build_v2_result(
+                job,
+                processing_status=processing_status,
+                proposed_outcome=None,
+                observation=observation,
+                fallback_observation=fallback,
+                quality_warnings=quality_warnings,
+                model_name=effective_model,
+                error_code=error_code,
+                retryable=retryable,
+                started_at=started_at,
+            )
+
+        return self._parse_multirule_response(
+            job,
+            interaction,
+            effective_model=effective_model,
+            quality_warnings=quality_warnings,
+            started_at=started_at,
+        )

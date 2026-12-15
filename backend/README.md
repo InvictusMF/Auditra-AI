@@ -275,6 +275,49 @@ uv run python -m auditra.vision.evaluate
    - `evaluation_report.csv` — tabular expected vs. actual outcomes, processing statuses, result categories, and observations.
    - Accuracy is computed strictly over `completed` cases (`correct_predictions / completed_cases`); `provider_unavailable`, `failed`, and missing-image cases are tracked separately as errors and never counted as predictions.
 
+### Batch 2 Multi-Rule Vision Evaluation
+
+> **Current Dataset Status:** `backend/evaluation/batch2_pilot/` currently holds only **6 synthetic `dev/` seed images** (`dataset_status: "incomplete"`) against the Issue `#11` target of **60–100** real/staged dealership images. `held_out/` collection and independent dual-annotator reviews are **pending**, and **live Batch 2 Gemini evaluation has not yet been completed**.
+
+1. **Directory layout ([`evaluation/batch2_pilot/`](evaluation/batch2_pilot/README.md)):**
+   - `dev/` — Development split (currently `scene_synth_counter_01/` with 6 non-empty synthetic JPEGs).
+   - `held_out/` — Physically separated evaluation split (currently empty; pending disjoint outlet photos and dual-annotator review).
+   - `manifest.json` — Versioned manifest (`b2-pilot-v0.1`) recording `images`, `reference_images`, `test_cases`, and uncollected `missing_assets` gaps.
+   - `reports/` — Output directory for `evaluation_results.json` and `evaluation_results.csv`.
+2. **Six canonical Batch 2 inspection rules ([`src/auditra/vision/rules.py`](src/auditra/vision/rules.py)):**
+   - `rule_counter_unobstructed` (`store_operations`)
+   - `rule_promo_signage_visible` (`brand_merchandising`)
+   - `rule_product_display_organized` (`merchandising_display`)
+   - `rule_promotional_material_present` (`brand_merchandising`)
+   - `rule_inspection_area_clean` (`store_hygiene`)
+   - `rule_reference_display_match` (`visual_merchandising`, requires an approved reference image)
+   - Note: `VisionAnalysisService` and `GeminiVisionAnalyzer` remain rule-agnostic and accept dynamically supplied frozen rules outside this catalog.
+3. **Split isolation, provenance & annotation rules:**
+   - Scenes (`scene_id`), outlets (`outlet_id`), and corrected-evidence sequences must stay strictly in one split (`dev` or `held_out`); `load_batch2_manifest()` rejects cross-split overlap.
+   - Every image records `provenance`, `license`, `image_type` (`real`, `staged`, or `synthetic`), `expected_outcome`, `supporting_evidence`, `known_visual_limitations`, and `annotation_source`.
+   - `held_out` entries require two independent submitted annotators (`annotator_1`, `annotator_2`), explicit `agreement`, `reconciliation_decision`, and `reconciliation_rationale` (`annotation_status: "reconciled"`); unreviewed entries remain `pending` and fail preflight.
+4. **Offline evaluation tests (mocked, no Gemini key required):**
+
+```powershell
+uv run pytest tests/test_gemini_evaluation.py tests/test_vision_service_b2.py tests/test_vision_contract.py tests/test_image_quality.py tests/test_multirule_routing.py tests/test_gemini_vision.py -v
+```
+
+5. **Live Gemini evaluation commands (opt-in, requires `AUDITRA_GEMINI_API_KEY` in `backend/.env`):**
+
+```powershell
+# Development split (writes evaluation/batch2_pilot/reports/evaluation_results.{json,csv}):
+uv run python -m auditra.vision.evaluate --dataset-dir evaluation\batch2_pilot --split dev --live
+
+# Held-out split (requires frozen prompt/model confirmation via --confirm-held-out and reconciled held_out annotations):
+uv run python -m auditra.vision.evaluate --dataset-dir evaluation\batch2_pilot --split held_out --live --confirm-held-out
+
+# Custom dataset directory compatibility via --photos-dir or --dataset-dir:
+uv run python -m auditra.vision.evaluate --photos-dir evaluation\batch2_pilot --split dev --live
+```
+
+- Supported CLI flags in `auditra.vision.evaluate`: `--dataset-dir`, `--photos-dir`, `--split {dev,held_out,all}`, `--manifest`, `--output-dir`, `--prompt-version`, `--model-name`, `--live`, and `--confirm-held-out`.
+- Generated reports (`evaluation_results.json` and `evaluation_results.csv` in `--output-dir` or `<dataset_dir>\reports\`) report `dev` and `held_out` metrics separately without blending splits, exclude provider/processing errors from accuracy, and include 4-outcome confusion matrices, binary FP/FN definitions, latency (`avg_latency_ms`, `median_latency_ms`), and optional SDK token/cost telemetry.
+
 ### Python Invocation Example
 
 ```python
