@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    DateTime,
+    ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
     String,
     UniqueConstraint,
     func,
+    text,
 )
-from sqlalchemy.types import DateTime
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from auditra.db import Base
@@ -41,6 +44,11 @@ class Evidence(Base):
             "audit_id",
             "rule_id",
             name="uq_evidence_id_audit_rule",
+        ),
+        UniqueConstraint(
+            "evidence_id",
+            "audit_id",
+            name="uq_evidence_id_audit",
         ),
         UniqueConstraint(
             "audit_id",
@@ -69,6 +77,13 @@ class Evidence(Base):
     storage_key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     sha256_hex: Mapped[str] = mapped_column(String(64), nullable=False)
     upload_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    quality_warnings: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -88,7 +103,7 @@ class Evidence(Base):
 
 
 class AnalysisFinding(Base):
-    """Persistent advisory vision analysis record tied to one evidence upload."""
+    """Persistent advisory vision analysis record tied to evidence or an analysis job."""
 
     __tablename__ = "analysis_findings"
     __table_args__ = (
@@ -122,12 +137,35 @@ class AnalysisFinding(Base):
         ),
         Index("ix_findings_audit_rule", "audit_id", "rule_id"),
         Index("ix_findings_status_lease", "processing_status", "lease_expires_at"),
+        Index("ix_findings_submission_rule", "submission_id", "rule_id"),
     )
 
     finding_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    evidence_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    evidence_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        unique=True,
+    )
+    job_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("analysis_jobs.job_id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+    )
+    submission_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("submissions.submission_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    submission_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     audit_id: Mapped[str] = mapped_column(String(64), nullable=False)
     rule_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    evidence_ids: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
     processing_status: Mapped[str] = mapped_column(
         String(32),
         nullable=False,
@@ -135,7 +173,21 @@ class AnalysisFinding(Base):
     )
     proposed_outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
     observation: Mapped[str] = mapped_column(String(500), nullable=False)
+    bounding_regions: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
+    quality_warnings: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
     advisory_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    model_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     provider_finding_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     attempt_count: Mapped[int] = mapped_column(
         Integer,
@@ -168,7 +220,7 @@ class AnalysisFinding(Base):
         onupdate=func.now(),
     )
 
-    evidence: Mapped[Evidence] = relationship(
+    evidence: Mapped[Evidence | None] = relationship(
         back_populates="finding",
         foreign_keys="[AnalysisFinding.evidence_id, AnalysisFinding.audit_id, AnalysisFinding.rule_id]",
     )

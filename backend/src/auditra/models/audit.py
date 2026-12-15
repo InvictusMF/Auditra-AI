@@ -48,6 +48,15 @@ class Outlet(Base):
     __tablename__ = "outlets"
     __table_args__ = (
         UniqueConstraint("outlet_id", "company_id", name="uq_outlets_outlet_company"),
+        UniqueConstraint("code", name="uq_outlets_code"),
+        CheckConstraint(
+            "status IN ('active', 'archived')",
+            name="ck_outlets_status",
+        ),
+        CheckConstraint(
+            "code = upper(code)",
+            name="ck_outlets_code_uppercase",
+        ),
     )
 
     outlet_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -57,17 +66,33 @@ class Outlet(Base):
         nullable=False,
         index=True,
     )
+    code: Mapped[str] = mapped_column(String(64), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     city: Mapped[str] = mapped_column(String(128), nullable=False)
-    assigned_dealer_user_id: Mapped[str] = mapped_column(
-        String(64),
+    region: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
         nullable=False,
+        default="active",
+        server_default="active",
+        index=True,
+    )
+    assigned_dealer_user_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("accounts.user_id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
     )
 
     company: Mapped[Company] = relationship(
@@ -84,9 +109,32 @@ class Checklist(Base):
     """Versioned compliance checklist definition."""
 
     __tablename__ = "checklists"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'published')",
+            name="ck_checklists_status",
+        ),
+    )
 
     checklist_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     version: Mapped[str] = mapped_column(String(32), primary_key=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="draft",
+        server_default="draft",
+    )
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    created_by: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("accounts.user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -112,18 +160,61 @@ class ChecklistRule(Base):
             "display_order >= 1",
             name="ck_checklist_rules_display_order_positive",
         ),
+        CheckConstraint(
+            "weight >= 1",
+            name="ck_checklist_rules_weight_positive",
+        ),
+        CheckConstraint(
+            "severity IN ('critical', 'major', 'minor')",
+            name="ck_checklist_rules_severity",
+        ),
     )
 
     checklist_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     version: Mapped[str] = mapped_column(String(32), primary_key=True)
     rule_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="store_operations",
+        server_default="store_operations",
+    )
     criterion: Mapped[str] = mapped_column(Text, nullable=False)
     required_view: Mapped[str] = mapped_column(Text, nullable=False)
     evidence_required: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
         default=True,
+    )
+    weight: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
+    severity: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="major",
+        server_default="major",
+    )
+    na_eligible: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+    reference_image_required: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+    reference_image_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("reference_images.reference_image_id", ondelete="SET NULL"),
+        nullable=True,
     )
     display_order: Mapped[int] = mapped_column(
         Integer,
@@ -157,6 +248,10 @@ class Audit(Base):
             "checklist_version",
             name="uq_audits_audit_checklist_version",
         ),
+        CheckConstraint(
+            "status IN ('assigned', 'in_progress', 'submitted', 'in_review', 'retake_requested', 'resubmitted', 'review_completed')",
+            name="ck_audits_status",
+        ),
     )
 
     audit_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -171,6 +266,7 @@ class Audit(Base):
     checklist_version: Mapped[str] = mapped_column(String(32), nullable=False)
     assigned_auditor_user_id: Mapped[str] = mapped_column(
         String(64),
+        ForeignKey("accounts.user_id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
@@ -178,8 +274,26 @@ class Audit(Base):
         String(255),
         nullable=False,
     )
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="assigned")
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="assigned",
+        index=True,
+    )
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    active_retake_due_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    summary_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -202,7 +316,7 @@ class Audit(Base):
 
 
 class AuditRule(Base):
-    """Per-audit rule assignment enforcing checklist membership and latest evidence."""
+    """Per-audit frozen rule snapshot enforcing checklist membership and latest evidence."""
 
     __tablename__ = "audit_rules"
     __table_args__ = (
@@ -229,12 +343,89 @@ class AuditRule(Base):
             "last_upload_sequence >= 0",
             name="ck_audit_rules_last_upload_sequence_nonnegative",
         ),
+        CheckConstraint(
+            "weight_snapshot >= 1",
+            name="ck_audit_rules_weight_snapshot_positive",
+        ),
+        CheckConstraint(
+            "severity_snapshot IN ('critical', 'major', 'minor')",
+            name="ck_audit_rules_severity_snapshot",
+        ),
+        CheckConstraint(
+            "display_order_snapshot >= 1",
+            name="ck_audit_rules_display_order_snapshot_positive",
+        ),
     )
 
     audit_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     rule_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     checklist_id: Mapped[str] = mapped_column(String(64), nullable=False)
     checklist_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    title_snapshot: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        default="",
+        server_default="",
+    )
+    category_snapshot: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="store_operations",
+        server_default="store_operations",
+    )
+    criterion_snapshot: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default="",
+    )
+    required_view_snapshot: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default="",
+    )
+    evidence_required_snapshot: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+    )
+    weight_snapshot: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
+    severity_snapshot: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="major",
+        server_default="major",
+    )
+    na_eligible_snapshot: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+    reference_image_required_snapshot: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+    reference_image_id_snapshot: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("reference_images.reference_image_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    display_order_snapshot: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     latest_evidence_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_upload_sequence: Mapped[int] = mapped_column(
         Integer,
