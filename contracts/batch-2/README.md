@@ -397,10 +397,12 @@ Faaiz Ansari's Batch 2 frontend (`apps/web/`, merged via PR `#12`) integrates th
 - **Cookie & CSRF forwarding:** Proxy forwards only `auditra_session` and `auditra_csrf` cookies upstream, strips `Domain=` from upstream `Set-Cookie` headers for host-only same-origin compatibility, propagates separate `Set-Cookie` headers, forwards `X-CSRF-Token` (stored strictly in React memory—never `localStorage`/`sessionStorage`), and refreshes `/api/v1/auth/me` once on CSRF mismatch.
 - **Origin & redirect safety:** Proxy forwards `Origin` to FastAPI (`AUDITRA_TRUSTED_ORIGINS` must include `http://localhost:3000` locally and `https://auditra-ai-tawny.vercel.app` in hosted production) and blocks upstream `3xx` redirects (`502 UPSTREAM_REDIRECT_BLOCKED`).
 - **Private media streaming:** Proxy preserves `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`; frontend renders private evidence & reference images via authenticated `fetch` -> `Blob` -> `URL.createObjectURL(...)`.
-- **Unresolved / staging items requiring Phase 3 verification:**
-  1. Confirm Vercel ~4.5 MiB serverless payload behavior against valid 4.5–10 MiB multipart uploads on `/api/proxy`.
-  2. Confirm `AUDITRA_TRUSTED_ORIGINS` + `BACKEND_API_BASE_URL` wiring between Vercel and Render.
-  3. Reconcile any minor response/error-code adjustments identified in `apps/web/docs/batch-2-integration.md` during Phase 2 backend implementation.
+- **Reconciled & locally verified (`#9` ↔ `#10` via live Next.js + FastAPI Playwright integration):**
+  - `apps/web/src/lib/api.ts` and backend routes match on `due_after`/`due_before`/`overdue_only` audit filters, `CSRF_INVALID` / `ORIGIN_UNTRUSTED` error codes, `assigned_dealer_user_id` outlet mapping, `ChecklistVersionDto` clone response, sequential multi-rule `request_retake` calls while already in `retake_requested`, `replace_evidence_id` draft replacement, `reject_na` non-terminal behavior (`in_review`), and retake carry-forward across submission versions.
+- **Remaining unresolved / staging items:**
+  1. Hosted Vercel `~4.5 MiB` serverless payload ceiling against valid `4.5–10 MiB` multipart uploads on `/api/proxy` (verified locally up to `9.16 MiB`; hosted staging still pending).
+  2. Hosted `AUDITRA_TRUSTED_ORIGINS` + `BACKEND_API_BASE_URL` wiring between Vercel and Render.
+  3. Final `#11` vision integration (`VisionAnalysisService.analyze_job` and `assess_image_quality` — Issue `#11` remains `OPEN`).
 
 ---
 

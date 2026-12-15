@@ -220,7 +220,30 @@ Canonical API contracts live in [`../contracts/batch-2/README.md`](../contracts/
   uv run python -m auditra.worker        # continuous SKIP LOCKED polling
   uv run python -m auditra.worker --once # drain eligible jobs and exit cleanly
   ```
-  Phase 2 uses dependency-injected `UnavailableVisionJobAnalyzer` / `noop_quality_assessor` boundaries in `src/auditra/services/vision_boundary.py`. Live Batch 2 multi-rule Gemini Vision (`Issue #11`) wires in during Phase 3.
+  Phase 2/3 integration uses dependency-injected `UnavailableVisionJobAnalyzer` / `noop_quality_assessor` boundaries in `src/auditra/services/vision_boundary.py` while Issue `#11` (Veer Bora's multi-rule Gemini Vision & quality assessment) remains unmerged.
+
+### Render Deployment Checklist (API & Standalone Worker)
+
+Deploy two coordinated Render background/web services sharing the same PostgreSQL instance and shared private object storage (never rely on ephemeral container filesystems across separate Render services; configure private S3-compatible storage when API and worker run as separate services):
+
+1. **API Service (`web`):**
+   - Root/working directory: `backend`
+   - Build / install command: `uv sync --locked --no-dev --python 3.12`
+   - Release / pre-deploy migrations: `uv run --no-sync alembic upgrade head` and `uv run --no-sync python -m auditra.seed` (after taking a PostgreSQL backup)
+   - Startup command: `uv run --no-sync uvicorn auditra.main:app --host 0.0.0.0 --port "$PORT"`
+   - Required production env vars: `AUDITRA_ENVIRONMENT=production`, `AUDITRA_ALLOW_DEV_HEADER_AUTH=false`, strong 32+ byte `AUDITRA_SESSION_SECRET`, exact `AUDITRA_TRUSTED_ORIGINS` & `AUDITRA_CORS_ORIGINS` (e.g. `https://<vercel-app>.vercel.app`), `AUDITRA_FRONTEND_BASE_URL`, `AUDITRA_DATABASE_URL`, `AUDITRA_STORAGE_BACKEND=s3`, `AUDITRA_S3_BUCKET`, `AUDITRA_S3_REGION`, optional `AUDITRA_S3_ENDPOINT_URL`, `AUDITRA_S3_ACCESS_KEY_ID`, `AUDITRA_S3_SECRET_ACCESS_KEY`
+   - Initial admin setup (one-time interactive/secure shell): `uv run --no-sync python -m auditra.bootstrap_admin --email <admin-email> --full-name "<name>"`
+   - Health probes: `GET /health/live` (process liveness) and `GET /health/ready` (DB readiness)
+2. **Worker Service (`worker`):**
+   - Root/working directory: `backend`
+   - Build / install command: `uv sync --locked --no-dev --python 3.12`
+   - Startup command: `uv run --no-sync python -m auditra.worker`
+   - Must share the exact `AUDITRA_DATABASE_URL` and private S3-compatible storage config (`AUDITRA_STORAGE_BACKEND=s3`, bucket/credentials) with the API service.
+3. **Frontend & Hosted Upload Size Risk:**
+   - Set `BACKEND_API_BASE_URL` on Vercel (`apps/web`) to the Render API service URL.
+   - **Hosted Upload Size Warning:** Next.js `/api/proxy` verified up to `9,604,880` bytes (~9.16 MiB) locally, but Vercel Serverless Functions enforce an approximate `4.5 MiB` request body ceiling on hosted deployments; validate 4.5–10 MiB uploads on staging before production cutover.
+4. **Safe Rollback Procedure:**
+   - Always take a PostgreSQL snapshot before running `alembic upgrade head`. Because `20261215_0003` is additive and preserves Batch 1 tables/evidence, point-in-time DB snapshot restore is recommended if rollback is required rather than destructive schema downgrades on populated production tables.
 
 ## Running Tests (Unit & PostgreSQL Integration)
 
