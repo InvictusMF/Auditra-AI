@@ -18,11 +18,27 @@ body {
   background-color: var(--surface-page);
   color: var(--ink-primary);
   font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  caret-color: var(--accent-primary);
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 ::selection {
   background-color: #dbeafe;
   color: #1e3a8a;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
