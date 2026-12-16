@@ -1,6 +1,6 @@
 # Batch 2 Frontend & Cross-Service Integration Notes (`#9`, `#10`, `#11`)
 
-- **Integrated Branch:** `fix/b2-faaiz-final-completion` (reconciles `#9`, `#10`, and `#11`)
+- **Integrated Branch:** `fix/b2-final-evaluation-and-closure` (reconciles `#9`, `#10`, and `#11`)
 - **Frontend Scope:** `apps/web/**` (Next.js App Router + same-origin proxy `/api/proxy/[...path]`)
 - **Backend / Vision Contracts:** `contracts/batch-2/README.md`, `contracts/batch-2/VISION.md`, `contracts/batch-2/COMPATIBILITY.md`
 
@@ -35,10 +35,13 @@ All Batch 2 endpoints are now wired end-to-end across **Chromium -> Next.js (`/a
 
 ### Local Cross-Service & Read-Only Public Probes
 
-- **Local Cross-Service Proxy (`http://127.0.0.1:3123` -> `http://127.0.0.1:8123`):** Verified full browser flow cleanly against PostgreSQL `18.6` and `auditra.worker`, including an **`8,863,605`-byte (`8.45 MiB`)** valid PNG upload through `/api/proxy/api/v1/audits/{id}/evidence`.
+- **Local Cross-Service Proxy (`http://127.0.0.1:3102` -> `http://127.0.0.1:8012`):** Verified full Chromium browser flow cleanly against PostgreSQL `18.6`, FastAPI `--no-dev`/production env, Next.js `next start`, and standalone `auditra.worker --once`, including an exact **`10,485,760`-byte (`10 MiB`)** PNG upload (`201`) + private download (`200`), `10,485,761`-byte boundary rejection (`413`), immediate `401` session revocation on account disable, FastAPI restart state persistence, `360`/`375`/`768`/`1366`/`1920` px responsiveness, and `204` logout.
 - **Safe Read-Only Public Probes (Zero mutations):**
-  - `GET https://auditra-ai-tawny.vercel.app/status` -> `200 OK` (`140 ms`).
-  - `GET https://auditra-ai-api.onrender.com/health/live` -> `200 OK` (`405 ms`) — hosted API is reachable, though Batch 2 migrations/worker/env changes still require deployment from `main` after manual merge.
+  - `GET https://auditra-ai-tawny.vercel.app/status` -> `200 OK` (frontend status page served cleanly).
+  - `GET https://auditra-ai-api.onrender.com/health/live` & `/health/ready` -> Timed out (`45s` ceiling) at re-verification; `GET https://auditra-ai-tawny.vercel.app/api/proxy/health/live` -> `HTTP 504 Gateway Timeout`. Hosted API & worker changes await deployment from `main` after manual merge and environment setup.
+- **Backend Configuration & Concurrency Hardening (`fix/b2-final-evaluation-and-closure`):**
+  - Annotated `Settings.cors_origins` and `Settings.trusted_origins` with `NoDecode` (`backend/src/auditra/config.py`) so comma-separated environment strings in Render/worker deployments parse without pre-validator JSON decoding failures.
+  - Added `.execution_options(populate_existing=True)` on `.with_for_update()` lock queries (`audits.py`, `reviews.py`, `admin_outlets.py`) to eliminate SQLAlchemy session identity-map staleness under concurrent submissions.
 
 ### Unresolved Hosting Limits & Affordable Production Options
 

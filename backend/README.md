@@ -377,6 +377,9 @@ uv run python -m auditra.vision.mahindra_intake --validate-duplicates --output-d
 # Record provisional dev single-reviewer ground truth (held_out remains blocked until Reviewer 2 reconciles):
 uv run python -m auditra.vision.mahindra_intake --apply-single-reviewer --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1>
 
+# Combine initial (84-case) and supplemental (41-case) blinded annotator CSVs into one 125-case reviewer CSV:
+uv run python -m auditra.vision.mahindra_intake --combine-batches --initial-csv <INITIAL_CSV> --supplemental-csv <SUPP_CSV> --output-csv <COMBINED_CSV>
+
 # Compute inter-annotator agreement (Cohen's Kappa) and reconcile completed dual reviews before consented live evaluation:
 uv run python -m auditra.vision.mahindra_intake --agreement-report --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1> --annotator2-csv <SHEET_2>
 uv run python -m auditra.vision.mahindra_intake --reconcile --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1> --annotator2-csv <SHEET_2>
