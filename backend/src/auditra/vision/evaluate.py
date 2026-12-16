@@ -889,8 +889,16 @@ class Batch2MetricsSummary(BaseModel):
     exact_match_accuracy: float | None = None
     exact_match_accuracy_percent: float | None = None
     binary_definition: str = BINARY_CONFUSION_DEFINITION
+    binary_positive_class: Literal["fail"] = "fail"
+    binary_completed_cases: int = 0
+    true_positives: int = 0
+    true_negatives: int = 0
     false_positives: int
     false_negatives: int
+    precision: float | None = None
+    recall: float | None = None
+    f1_score: float | None = None
+    binary_metrics_note: str | None = None
     insufficient_evidence_rate: float | None = None
     needs_review_rate: float | None = None
     schema_validation_success_rate: float | None = None
@@ -1314,6 +1322,8 @@ def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSum
         expected.value: {actual.value: 0 for actual in OUTCOME_ORDER}
         for expected in OUTCOME_ORDER
     }
+    true_positives = 0
+    true_negatives = 0
     false_positives = 0
     false_negatives = 0
     insufficient_count = 0
@@ -1324,6 +1334,16 @@ def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSum
             continue
         matrix[item.expected_outcome.value][item.actual_outcome.value] += 1
         if (
+            item.expected_outcome == ProposedOutcome.FAIL
+            and item.actual_outcome == ProposedOutcome.FAIL
+        ):
+            true_positives += 1
+        elif (
+            item.expected_outcome == ProposedOutcome.PASS
+            and item.actual_outcome == ProposedOutcome.PASS
+        ):
+            true_negatives += 1
+        elif (
             item.expected_outcome == ProposedOutcome.PASS
             and item.actual_outcome == ProposedOutcome.FAIL
         ):
@@ -1337,6 +1357,40 @@ def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSum
             insufficient_count += 1
         if item.actual_outcome == ProposedOutcome.NEEDS_REVIEW:
             needs_review_count += 1
+
+    binary_completed_cases = (
+        true_positives + true_negatives + false_positives + false_negatives
+    )
+    precision_den = true_positives + false_positives
+    recall_den = true_positives + false_negatives
+    precision = round(true_positives / precision_den, 4) if precision_den > 0 else None
+    recall = round(true_positives / recall_den, 4) if recall_den > 0 else None
+
+    if precision is not None and recall is not None:
+        if (precision + recall) > 0:
+            f1_score: float | None = round(
+                (2.0 * precision * recall) / (precision + recall), 4
+            )
+        else:
+            f1_score = 0.0
+    else:
+        f1_score = None
+
+    binary_notes: list[str] = []
+    if precision is None:
+        binary_notes.append("precision undefined (tp + fp = 0)")
+    if recall is None:
+        binary_notes.append("recall undefined (tp + fn = 0)")
+    if f1_score is None:
+        binary_notes.append("f1_score undefined (requires defined precision and recall)")
+    binary_metrics_note = (
+        "; ".join(binary_notes)
+        if binary_notes
+        else (
+            f"Binary metrics computed over {binary_completed_cases} completed pass/fail pairs "
+            f"(positive='fail', negative='pass'); insufficient_evidence and needs_review kept distinct."
+        )
+    )
 
     insufficient_evidence_rate = (
         round(insufficient_count / completed_cases, 4) if completed_cases > 0 else None
@@ -1402,8 +1456,15 @@ def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSum
         incorrect_predictions=incorrect_predictions,
         exact_match_accuracy=exact_match_accuracy,
         exact_match_accuracy_percent=exact_match_accuracy_percent,
+        binary_completed_cases=binary_completed_cases,
+        true_positives=true_positives,
+        true_negatives=true_negatives,
         false_positives=false_positives,
         false_negatives=false_negatives,
+        precision=precision,
+        recall=recall,
+        f1_score=f1_score,
+        binary_metrics_note=binary_metrics_note,
         insufficient_evidence_rate=insufficient_evidence_rate,
         needs_review_rate=needs_review_rate,
         schema_validation_success_rate=schema_validation_success_rate,

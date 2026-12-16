@@ -406,3 +406,109 @@ def test_pending_and_reconciled_mahindra_manifests_are_compatible_with_batch2_ma
     intake_rep = validate_batch2_intake(dataset_dir=out_dir, settings=Settings(environment="test"))
     assert intake_rep.integrity_passed is True
     assert intake_rep.evaluation_ready_case_count == 3
+
+
+def test_validation_agreement_and_multi_rule_case_reconciliation_preserve_distinct_rule_outcomes(
+    tmp_path: Path,
+) -> None:
+    from auditra.vision.mahindra_intake import (
+        compute_inter_annotator_agreement,
+        validate_annotator_submission,
+    )
+
+    src_zip = _build_synthetic_dealership_zip(tmp_path / "sample.zip")
+    out_dir = tmp_path / "multi_rule_eval"
+    run_mahindra_intake(zip_path=src_zip, output_dir=out_dir, dry_run=False)
+
+    # Add a second rule case on existing image mh_img_0001 (signage image also tested for counter/promo)
+    raw_manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    base_case = dict(raw_manifest["test_cases"][0])
+    second_case = {
+        **base_case,
+        "case_id": "mh_case_mh_img_0001_promo_mat",
+        "rule_id": "rule_promotional_material_present",
+        "rule_category": "brand_merchandising",
+        "rule_criterion": "Required promo standee present.",
+        "required_view": "Designated promo zone.",
+    }
+    raw_manifest["test_cases"].append(second_case)
+    (out_dir / "manifest.json").write_text(json.dumps(raw_manifest, indent=2), encoding="utf-8")
+
+    # Build two complete blinded sheets where mh_case_mh_img_0001 = pass & mh_case_mh_img_0001_promo_mat = fail
+    sheet1 = out_dir / "private_only" / "sheet1_done.csv"
+    sheet2 = out_dir / "private_only" / "sheet2_done.csv"
+    rows1 = []
+    rows2 = []
+    for c in raw_manifest["test_cases"]:
+        cid = c["case_id"]
+        outcome_1 = "fail" if cid == "mh_case_mh_img_0001_promo_mat" else "pass"
+        outcome_2 = "fail" if cid == "mh_case_mh_img_0001_promo_mat" else "pass"
+        rows1.append(
+            {
+                "case_id": cid,
+                "split": c["split"],
+                "recommended_rule_id": c["rule_id"],
+                "criterion_version": c.get("rule_version", "1.0"),
+                "annotator_id": "rev_a",
+                "expected_outcome": outcome_1,
+                "supporting_evidence": "Visible scene details verified.",
+                "known_visual_limitations": "Synthetic frame boundary.",
+            }
+        )
+        rows2.append(
+            {
+                "case_id": cid,
+                "split": c["split"],
+                "recommended_rule_id": c["rule_id"],
+                "criterion_version": c.get("rule_version", "1.0"),
+                "annotator_id": "rev_b",
+                "expected_outcome": outcome_2,
+                "supporting_evidence": "Independent inspection completed.",
+                "known_visual_limitations": "Synthetic frame boundary.",
+            }
+        )
+
+    for p, rlist in ((sheet1, rows1), (sheet2, rows2)):
+        with p.open("w", encoding="utf-8", newline="") as handle:
+            w = csv.DictWriter(handle, fieldnames=list(rlist[0].keys()))
+            w.writeheader()
+            w.writerows(rlist)
+
+    v1 = validate_annotator_submission(dataset_dir=out_dir, csv_path=sheet1)
+    assert v1.is_valid is True
+    assert v1.valid_row_count == 4
+
+    # Invalid CSV with duplicate case_id & wrong split must fail cleanly
+    bad_sheet = out_dir / "private_only" / "bad_sheet.csv"
+    bad_rows = [rows1[0], {**rows1[0], "split": "held_out"}, {**rows1[1], "recommended_rule_id": "rule_counter_unobstructed"}]
+    with bad_sheet.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.DictWriter(handle, fieldnames=list(bad_rows[0].keys()))
+        w.writeheader()
+        w.writerows(bad_rows)
+    vbad = validate_annotator_submission(dataset_dir=out_dir, csv_path=bad_sheet)
+    assert vbad.is_valid is False
+    assert rows1[0]["case_id"] in vbad.duplicate_case_ids
+    assert len(vbad.missing_case_ids) == 2
+
+    agree_rep = compute_inter_annotator_agreement(
+        dataset_dir=out_dir, annotator1_csv=sheet1, annotator2_csv=sheet2
+    )
+    assert agree_rep.jointly_annotated_cases == 4
+    assert agree_rep.exact_agreement_count == 4
+    assert agree_rep.exact_agreement_percent == 100.0
+    assert agree_rep.cohens_kappa == pytest.approx(1.0)
+
+    rec = reconcile_blinded_annotations(
+        dataset_dir=out_dir, annotator1_csv=sheet1, annotator2_csv=sheet2
+    )
+    assert rec.reconciled_count == 4
+    updated = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    by_case = {c["case_id"]: c for c in updated["test_cases"]}
+    # Distinct cases sharing mh_img_0001 retain their separate reconciled outcomes cleanly
+    assert by_case["mh_case_mh_img_0001"]["expected_outcome"] == "pass"
+    assert by_case["mh_case_mh_img_0001_promo_mat"]["expected_outcome"] == "fail"
+    # Primary image mh_img_0001 preserves primary rule (rule_promo_signage_visible) -> pass
+    by_img = {i["image_id"]: i for i in updated["images"]}
+    assert by_img["mh_img_0001"]["expected_outcome"] == "pass"
+    assert (out_dir / "reconciled_ground_truth.json").is_file()
+    assert (out_dir / "reconciled_ground_truth.csv").is_file()

@@ -1551,3 +1551,225 @@ def test_evaluate_reports_zero_and_supplied_cost_telemetry_in_json_and_csv(tmp_p
     assert csv_rows["c_ho_zero_only"]["estimated_cost_usd"] == "0.0"
     assert csv_rows["c_zero"]["total_tokens"] == "120"
     assert csv_rows["c_paid"]["total_tokens"] == "225"
+
+
+def test_batch2_precision_recall_f1_zero_denominators_and_multicase_isolation(
+    tmp_path: Path,
+) -> None:
+    from auditra.vision.evaluate import Batch2CaseResult, _compute_batch2_metrics
+
+    def _res(
+        cid: str,
+        *,
+        expected: ProposedOutcome,
+        actual: ProposedOutcome | None,
+        status: str = "completed",
+        cat: str | None = None,
+        err: str | None = None,
+        rule_id: str = "rule_counter_unobstructed",
+    ) -> Batch2CaseResult:
+        if cat is None:
+            cat = "correct_prediction" if actual == expected else "incorrect_prediction"
+        return Batch2CaseResult(
+            case_id=cid,
+            split="dev",
+            scene_id="s1",
+            outlet_id="o1",
+            rule_id=rule_id,
+            evidence_image_ids=["img_1"],
+            expected_outcome=expected,
+            processing_status=status,
+            actual_outcome=actual,
+            result_category=cat,  # type: ignore[arg-type]
+            outcome_match=(actual == expected) if status == "completed" else None,
+            error_code=err,
+            observation="obs",
+            annotation_status="annotated_single",
+        )
+
+    # TP=2 (fail->fail), TN=1 (pass->pass), FP=1 (pass->fail), FN=1 (fail->pass),
+    # insufficient=1, needs_review=1, provider_error=1, schema_error=1
+    mixed = [
+        _res("c1", expected=ProposedOutcome.FAIL, actual=ProposedOutcome.FAIL),
+        _res("c2", expected=ProposedOutcome.FAIL, actual=ProposedOutcome.FAIL),
+        _res("c3", expected=ProposedOutcome.PASS, actual=ProposedOutcome.PASS),
+        _res("c4", expected=ProposedOutcome.PASS, actual=ProposedOutcome.FAIL),
+        _res("c5", expected=ProposedOutcome.FAIL, actual=ProposedOutcome.PASS),
+        _res("c6", expected=ProposedOutcome.INSUFFICIENT_EVIDENCE, actual=ProposedOutcome.INSUFFICIENT_EVIDENCE),
+        _res("c7", expected=ProposedOutcome.PASS, actual=ProposedOutcome.NEEDS_REVIEW),
+        _res(
+            "c8",
+            expected=ProposedOutcome.PASS,
+            actual=None,
+            status="provider_unavailable",
+            cat="provider_error",
+            err="rate_limited",
+        ),
+        _res(
+            "c9",
+            expected=ProposedOutcome.FAIL,
+            actual=None,
+            status="failed",
+            cat="processing_error",
+            err="malformed_json",
+        ),
+    ]
+    summary = _compute_batch2_metrics(mixed)
+    assert summary.total_cases == 9
+    assert summary.completed_cases == 7
+    assert summary.correct_predictions == 4
+    assert summary.true_positives == 2
+    assert summary.true_negatives == 1
+    assert summary.false_positives == 1
+    assert summary.false_negatives == 1
+    assert summary.binary_completed_cases == 5
+    # precision = 2 / (2 + 1) = 0.6667, recall = 2 / (2 + 1) = 0.6667, f1 = 0.6667
+    assert summary.precision == pytest.approx(0.6667)
+    assert summary.recall == pytest.approx(0.6667)
+    assert summary.f1_score == pytest.approx(0.6667)
+    assert summary.insufficient_evidence_rate == pytest.approx(round(1 / 7, 4))
+    assert summary.needs_review_rate == pytest.approx(round(1 / 7, 4))
+    assert summary.provider_failure_count == 1
+    assert summary.provider_failure_rate == pytest.approx(round(1 / 9, 4))
+    # schema_checked includes 7 predictions + 1 malformed_json = 8
+    assert summary.schema_validation_success_rate == pytest.approx(round(7 / 8, 4))
+
+    # Zero-denominator precision & recall case (only insufficient_evidence & pass->pass)
+    zero_den = _compute_batch2_metrics(
+        [
+            _res("z1", expected=ProposedOutcome.PASS, actual=ProposedOutcome.PASS),
+            _res("z2", expected=ProposedOutcome.INSUFFICIENT_EVIDENCE, actual=ProposedOutcome.INSUFFICIENT_EVIDENCE),
+        ]
+    )
+    assert zero_den.precision is None
+    assert zero_den.recall is None
+    assert zero_den.f1_score is None
+    assert "undefined" in (zero_den.binary_metrics_note or "")
+
+    # Empty list produces null rates and zero counts
+    empty_sum = _compute_batch2_metrics([])
+    assert empty_sum.total_cases == 0
+    assert empty_sum.exact_match_accuracy is None
+    assert empty_sum.precision is None
+    assert empty_sum.recall is None
+    assert empty_sum.f1_score is None
+    assert empty_sum.cost_telemetry.status == "unavailable"
+
+    # Full CLI evaluation with 1 image shared across 2 rules + 1 multi-image case (offline mocked)
+    ds = tmp_path / "multi_case_ds"
+    rep = tmp_path / "multi_case_rep"
+    _create_jpeg(ds / "dev/s1/shared.jpg")
+    _create_jpeg(ds / "dev/s1/extra.jpg")
+    manifest_payload = {
+        "dataset_version": "b2-multi-test",
+        "dataset_status": "complete",
+        "present_image_count": 2,
+        "images": [
+            {
+                "image_id": "img_shared",
+                "filename": "dev/s1/shared.jpg",
+                "scene_id": "s1",
+                "outlet_id": "o1",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "dev",
+                "provenance": "Synthetic JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "image_id": "img_extra",
+                "filename": "dev/s1/extra.jpg",
+                "scene_id": "s1",
+                "outlet_id": "o1",
+                "rule_id": "rule_inspection_area_clean",
+                "expected_outcome": "fail",
+                "split": "dev",
+                "provenance": "Synthetic JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("fail"),
+            },
+        ],
+        "test_cases": [
+            {
+                "case_id": "case_counter",
+                "split": "dev",
+                "scene_id": "s1",
+                "outlet_id": "o1",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Full counter",
+                "evidence_image_ids": ["img_shared"],
+                "expected_outcome": "pass",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "case_id": "case_multi_ev_clean",
+                "split": "dev",
+                "scene_id": "s1",
+                "outlet_id": "o1",
+                "rule_id": "rule_inspection_area_clean",
+                "rule_category": "store_hygiene",
+                "rule_criterion": "Floor clean",
+                "required_view": "Wide floor",
+                "evidence_image_ids": ["img_shared", "img_extra"],
+                "expected_outcome": "fail",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("fail"),
+            },
+        ],
+    }
+    (ds / "manifest.json").write_text(json.dumps(manifest_payload), encoding="utf-8")
+
+    fake_outcomes = {"rule_counter_unobstructed": "pass", "rule_inspection_area_clean": "fail"}
+
+    class _MockMultiRuleAnalyzer:
+        def analyze_multirule(self, job, *, quality_warnings=()):
+            from auditra.vision.contracts import AnalysisJobResult, ProposedFindingV2
+
+            out = ProposedOutcome(fake_outcomes[job.rule_id])
+            return AnalysisJobResult(
+                finding=ProposedFindingV2(
+                    finding_id=f"fnd_{job.job_id}",
+                    job_id=job.job_id,
+                    audit_id=job.audit_id,
+                    rule_id=job.rule_id,
+                    submission_id=job.submission_id,
+                    submission_version=job.submission_version,
+                    evidence_ids=[ev.evidence_id for ev in job.evidence_items],
+                    processing_status="completed",
+                    proposed_outcome=out,
+                    observation=f"Checked {len(job.evidence_items)} evidence image(s).",
+                    quality_warnings=list(quality_warnings),
+                    model_name="mock-offline",
+                    prompt_version=job.prompt_version,
+                ),
+                error_code=None,
+                retryable=False,
+                latency_ms=15,
+            )
+
+    code = evaluate_main(
+        ["--dataset-dir", str(ds), "--split", "dev", "--output-dir", str(rep)],
+        service=VisionAnalysisService(
+            settings=Settings(environment="test"),
+            analyzer=_MockMultiRuleAnalyzer(),
+        ),
+    )
+    assert code == 0
+    ev_report = Batch2EvaluationReport.model_validate_json(
+        (rep / "evaluation_results.json").read_text(encoding="utf-8")
+    )
+    dev_overall = ev_report.splits["dev"].overall
+    assert dev_overall.total_cases == 2
+    assert dev_overall.exact_match_accuracy == 1.0
+    assert dev_overall.precision == 1.0
+    assert dev_overall.recall == 1.0
+    assert dev_overall.f1_score == 1.0
+    assert len(ev_report.splits["dev"].results[1].evidence_image_ids) == 2
