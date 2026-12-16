@@ -253,4 +253,39 @@ describe("Batch 2 same-origin proxy API client", () => {
       assert.equal(legacyWebp.payload.contentType, "image/webp");
     }
   });
+
+  it("includes replace_evidence_id in multipart FormData when replacing an uploaded image", async () => {
+    let seenReplaceId: FormDataEntryValue | null = null;
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), "/api/proxy/api/v1/audits/aud_1/evidence");
+      assert.ok(init?.body instanceof FormData);
+      seenReplaceId = (init.body as FormData).get("replace_evidence_id");
+      return createJsonResponse(
+        {
+          evidence_id: "ev_21",
+          audit_id: "aud_1",
+          rule_id: "rule_1",
+          uploaded_by: "usr_d1",
+          media_type: "image/png",
+          byte_size: 89,
+          private_url: "/api/v1/evidence/ev_21/file",
+          quality_warnings: [],
+          uploaded_at: "2026-12-16T09:00:00Z",
+        },
+        201,
+      );
+    };
+
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "replace.png", {
+      type: "image/png",
+    });
+    const res = await uploadDealerEvidenceB2({
+      auditId: "aud_1",
+      ruleId: "rule_1",
+      file,
+      replaceEvidenceId: "ev_20",
+    });
+    assert.equal(res.kind, "ok");
+    assert.equal(seenReplaceId, "ev_20");
+  });
 });

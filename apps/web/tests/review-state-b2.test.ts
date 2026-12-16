@@ -5,6 +5,8 @@ import {
   canCompleteAuditReview,
   doesFindingB2MatchContext,
   getAllowedDecisionModes,
+  isTerminalFindingStatus,
+  shouldContinueFindingPoll,
 } from "../src/lib/review-state-b2";
 
 function makeFindingB2(
@@ -155,6 +157,64 @@ describe("Batch 2 auditor finding context matching and human decision rules", ()
         { ruleId: "r2", finalOutcome: "not_applicable", hasOpenRetake: false },
       ]).allowed,
       true,
+    );
+  });
+
+  it("keeps polling across pending/processing ticks and stops on terminal states or cycle cap", () => {
+    assert.equal(isTerminalFindingStatus("completed"), true);
+    assert.equal(isTerminalFindingStatus("provider_unavailable"), true);
+    assert.equal(isTerminalFindingStatus("pending"), false);
+    assert.equal(isTerminalFindingStatus("processing"), false);
+
+    assert.equal(
+      shouldContinueFindingPoll({
+        hasActiveRule: true,
+        accessRevoked: false,
+        effectiveStatus: "pending",
+        pollTick: 0,
+        maxPollCycles: 20,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldContinueFindingPoll({
+        hasActiveRule: true,
+        accessRevoked: false,
+        effectiveStatus: "processing",
+        pollTick: 5,
+        maxPollCycles: 20,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldContinueFindingPoll({
+        hasActiveRule: true,
+        accessRevoked: false,
+        effectiveStatus: "processing",
+        pollTick: 20,
+        maxPollCycles: 20,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldContinueFindingPoll({
+        hasActiveRule: true,
+        accessRevoked: false,
+        effectiveStatus: "completed",
+        pollTick: 1,
+        maxPollCycles: 20,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldContinueFindingPoll({
+        hasActiveRule: true,
+        accessRevoked: true,
+        effectiveStatus: "pending",
+        pollTick: 1,
+        maxPollCycles: 20,
+      }),
+      false,
     );
   });
 });

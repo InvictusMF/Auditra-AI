@@ -31,7 +31,7 @@ from auditra.services.storage import (
 )
 from auditra.services.vision_boundary import (
     QualityAssessorProtocol,
-    noop_quality_assessor,
+    build_default_quality_assessor,
 )
 from auditra.vision.contracts import VisionAnalyzer
 from auditra.vision.gemini import GeminiVisionAnalyzer
@@ -201,7 +201,9 @@ def create_app(
     application.state.analyzer_factory = resolved_factory
     application.state.analysis_dispatcher = dispatcher
     application.state.storage_backend = resolved_storage
-    application.state.quality_assessor = quality_assessor or noop_quality_assessor
+    application.state.quality_assessor = (
+        quality_assessor or build_default_quality_assessor(resolved)
+    )
 
     register_exception_handlers(application)
 

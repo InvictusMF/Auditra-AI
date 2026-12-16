@@ -1,0 +1,32 @@
+{
+  "finding": {
+    "finding_id": "fnd_b2_synth_004",
+    "job_id": "job_b2_synth_004",
+    "audit_id": "audit_b2_synth_001",
+    "rule_id": "rule_promo_signage_visible",
+    "submission_id": "sub_b2_synth_001",
+    "submission_version": 1,
+    "evidence_ids": [
+      "evd_b2_synth_005"
+    ],
+    "processing_status": "provider_unavailable",
+    "proposed_outcome": null,
+    "observation": "Gemini provider rate limit reached; analysis job is eligible for worker retry.",
+    "bounding_regions": [],
+    "quality_warnings": [
+      {
+        "code": "low_resolution",
+        "severity": "warning",
+        "guidance": "Move closer to the required display."
+      }
+    ],
+    "advisory_only": true,
+    "model_name": "gemini-2.5-flash",
+    "prompt_version": "b2-v1.0",
+    "completed_at": "2026-12-15T12:06:10Z"
+  },
+  "error_code": "rate_limited",
+  "retryable": true,
+  "latency_ms": 842,
+  "token_usage": null
+}

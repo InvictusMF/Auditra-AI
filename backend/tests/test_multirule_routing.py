@@ -257,4 +257,6 @@ def test_prompt_enforces_injection_guards_and_forbids_fabricated_fields() -> Non
     assert "evidence_ids" in system_lower
     assert "bounding_regions" in system_lower
     assert "proposed_outcome" in system_lower
+    assert "target_visibility" in system_lower
+    assert "object_present" in system_lower
     assert "authorized evidence ids: ev-1" in user_lower

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/quality-warning.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python-and-json-transport",
+  "$defs": {
+    "QualityWarningCode": {
+      "description": "Non-blocking photographic quality warning codes aligned with frontend UI.",
+      "enum": [
+        "low_resolution",
+        "blurry",
+        "too_dark",
+        "too_bright",
+        "framing_warning",
+        "ambiguous_view"
+      ],
+      "title": "QualityWarningCode",
+      "type": "string"
+    }
+  },
+  "description": "Actionable, non-blocking photographic quality warning.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/QualityWarningCode"
+    },
+    "severity": {
+      "const": "warning",
+      "default": "warning",
+      "title": "Severity",
+      "type": "string"
+    },
+    "guidance": {
+      "maxLength": 240,
+      "minLength": 1,
+      "title": "Guidance",
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "guidance"
+  ],
+  "title": "QualityWarning",
+  "type": "object"
+}

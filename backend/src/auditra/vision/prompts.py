@@ -52,11 +52,12 @@ OUTCOME RULES (choose exactly one permitted `proposed_outcome`):
 
 OUTPUT REQUIREMENTS (strict JSON only):
 - `proposed_outcome`: one of "pass", "fail", "insufficient_evidence", "needs_review".
+- `target_visibility`: one of "visible_compliant", "visible_violation", "absent", "ambiguous", "insufficient_evidence".
 - `observation`: one concise, factual summary (1 to 500 characters) citing only directly observed visual evidence.
 - `evidence_ids`: list of authorized `evidence_id` strings from the supplied EVIDENCE items that support your finding. Never invent or alter an `evidence_id`, and never include a `reference_image_id` inside `evidence_ids`.
-- `bounding_regions`: optional list of normalized bounding boxes `{evidence_id, label, x_min, y_min, x_max, y_max}` with coordinates in `[0.0, 1.0]` (`x_min < x_max`, `y_min < y_max`, top-left origin) on the EXIF-oriented image.
-  - Emit bounding boxes ONLY for clearly visible objects or localized compliance issues.
-  - NEVER invent or fabricate bounding boxes for missing or absent items (for example, missing signage or missing promotional collateral).
+- `bounding_regions`: optional list of normalized bounding boxes `{evidence_id, label, x_min, y_min, x_max, y_max, object_present, visibility}` with coordinates in `[0.0, 1.0]` (`x_min < x_max`, `y_min < y_max`, top-left origin) on the EXIF-oriented image.
+  - Set `object_present: true` and `visibility: "visible"` ONLY for clearly visible objects or localized compliance defects physically present inside that region.
+  - NEVER invent or fabricate bounding boxes for missing or absent items (for example, missing signage, empty zones, or missing promotional collateral), cropped/out-of-frame targets, or ambiguous/unverifiable objects; return `bounding_regions: []` instead.
   - Use ONLY authorized `evidence_id` values from the supplied EVIDENCE items.
 - Do NOT include or invent numeric confidence scores anywhere in the response.
 """

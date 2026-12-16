@@ -15,7 +15,7 @@ from auditra.services.jobs import process_one_job
 from auditra.services.storage import StorageBackend, build_storage_backend
 from auditra.services.vision_boundary import (
     MultiRuleJobAnalyzerProtocol,
-    UnavailableVisionJobAnalyzer,
+    build_default_vision_service,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,10 @@ class AnalysisWorker:
         self.settings = settings or get_settings()
         self.session_factory = session_factory
         self.storage = storage
-        self.analyzer = analyzer or UnavailableVisionJobAnalyzer()
+        self.analyzer = analyzer or build_default_vision_service(
+            self.settings,
+            reuse_client=True,
+        )
         self._stop_event = threading.Event()
 
     def stop(self) -> None:

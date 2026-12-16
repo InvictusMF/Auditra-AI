@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/error-taxonomy.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python-and-json-transport",
+  "x-notes": "Generated directly from auditra.vision.service transient/permanent/failure error code constants.",
+  "title": "Batch2ErrorTaxonomy",
+  "description": "Canonical error codes and retryability rules emitted by VisionAnalysisService.analyze_job.",
+  "type": "object",
+  "properties": {
+    "processing_status": {
+      "enum": [
+        "completed",
+        "provider_unavailable",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "enum": [
+            "auth_error",
+            "empty_output",
+            "internal_error",
+            "invalid_evidence_ref",
+            "invalid_image",
+            "malformed_json",
+            "missing_credentials",
+            "missing_reference_image",
+            "network_error",
+            "quota_exhausted",
+            "rate_limited",
+            "schema_validation_failed",
+            "service_unavailable",
+            "timeout",
+            "unsupported_model",
+            "unsupported_prompt_version"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "retryable": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "processing_status",
+    "error_code",
+    "retryable"
+  ],
+  "oneOf": [
+    {
+      "title": "CompletedNoError",
+      "properties": {
+        "processing_status": {
+          "const": "completed"
+        },
+        "error_code": {
+          "type": "null"
+        },
+        "retryable": {
+          "const": false
+        }
+      }
+    },
+    {
+      "title": "TransientProviderUnavailable",
+      "properties": {
+        "processing_status": {
+          "const": "provider_unavailable"
+        },
+        "error_code": {
+          "enum": [
+            "network_error",
+            "rate_limited",
+            "service_unavailable",
+            "timeout"
+          ]
+        },
+        "retryable": {
+          "const": true
+        }
+      }
+    },
+    {
+      "title": "PermanentProviderUnavailable",
+      "properties": {
+        "processing_status": {
+          "const": "provider_unavailable"
+        },
+        "error_code": {
+          "enum": [
+            "auth_error",
+            "missing_credentials",
+            "quota_exhausted",
+            "unsupported_model"
+          ]
+        },
+        "retryable": {
+          "const": false
+        }
+      }
+    },
+    {
+      "title": "NonRetryableFailure",
+      "properties": {
+        "processing_status": {
+          "const": "failed"
+        },
+        "error_code": {
+          "enum": [
+            "empty_output",
+            "internal_error",
+            "invalid_evidence_ref",
+            "invalid_image",
+            "malformed_json",
+            "missing_reference_image",
+            "schema_validation_failed",
+            "unsupported_prompt_version"
+          ]
+        },
+        "retryable": {
+          "const": false
+        }
+      }
+    }
+  ]
+}

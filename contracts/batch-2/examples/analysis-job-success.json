@@ -1,0 +1,31 @@
+{
+  "finding": {
+    "finding_id": "fnd_b2_synth_001",
+    "job_id": "job_b2_synth_001",
+    "audit_id": "audit_b2_synth_001",
+    "rule_id": "rule_counter_unobstructed",
+    "submission_id": "sub_b2_synth_001",
+    "submission_version": 1,
+    "evidence_ids": [
+      "evd_b2_synth_001"
+    ],
+    "processing_status": "completed",
+    "proposed_outcome": "pass",
+    "observation": "The reception counter surface and customer approach lane are fully visible and clear of cartons, clutter, or physical obstructions.",
+    "bounding_regions": [],
+    "quality_warnings": [],
+    "advisory_only": true,
+    "model_name": "gemini-2.5-flash",
+    "prompt_version": "b2-v1.0",
+    "completed_at": "2026-12-15T12:00:00Z"
+  },
+  "error_code": null,
+  "retryable": false,
+  "latency_ms": 1140,
+  "token_usage": {
+    "input_token_count": 1280,
+    "output_token_count": 96,
+    "total_token_count": 1376,
+    "cost_usd": null
+  }
+}

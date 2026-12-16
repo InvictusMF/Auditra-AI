@@ -1,6 +1,6 @@
 # Auditra AI Vision Architecture (Batch 1 & Batch 2)
 
-This document describes the AI vision subsystem in `backend/src/auditra/vision/`. It distinguishes **implemented modules** (Batch 1 and Batch 2 Phases 1–5) from **pending dataset collection and worker wiring**.
+This document describes the AI vision subsystem in `backend/src/auditra/vision/` and its Batch 2 worker/upload integration. It distinguishes **implemented modules and runtime wiring** from **pending dataset collection and live evaluation**.
 
 ---
 
@@ -171,7 +171,15 @@ Implemented in `backend/evaluation/batch2_pilot/` and `backend/src/auditra/visio
 - **Metrics & Reports:** Produces `evaluation_results.json` and `evaluation_results.csv` with per-rule metrics, 4x4 confusion matrices, binary FP/FN definitions, insufficient-evidence/needs-review rates, schema-validation success rate, latency (`avg_latency_ms`, `median_latency_ms`), provider failure isolation, and **strictly separate** `dev` vs `held_out` reporting on `--split all`.
 - **Opt-In Live Safety:** Live Gemini inference requires explicit `--live` (plus `--confirm-held-out` when targeting `held_out` with frozen config) and `AUDITRA_GEMINI_API_KEY`; preflight verifies split coverage, provenance, image validation limits, and annotation readiness before sending API requests.
 
-## Pending Integration & Asset Collection
+## Integrated Worker & Upload Flow
 
-- **Real/Staged Dataset Collection:** Collect permitted non-sensitive dealership photos to expand `batch2_pilot` from `6` synthetic seed assets to `60–100` assets across all six rules and complete independent dual-annotator reconciliation for `held_out/`.
-- **Worker Integration (Issue #10):** Wire `VisionAnalysisService.analyze_job()` and retry scheduling into `backend/src/auditra/services/analysis.py`.
+- **Upload quality (`main.py`, `api/audits.py`):** `POST /api/v1/audits/{audit_id}/evidence` defaults to `assess_image_quality` (honoring `settings.max_image_pixels`), stores non-blocking `quality_warnings`, and maps `UnreadableImageError` to `400 INVALID_IMAGE` before storage writes without invoking Gemini.
+- **Standalone worker (`worker.py`, `services/jobs.py`):** `AnalysisWorker` and `process_one_job` default to `VisionAnalysisService` configured from `Settings`, sharing canonical `auditra.vision.contracts` models re-exported by `services/vision_boundary.py`. `GeminiVisionAnalyzer` configures `retry_options={"attempts": 1}` and `automatic_continuation=False` so `services/jobs.py` remains the sole retry owner (max 2 retries on transient provider errors).
+
+## Pending Dataset Collection & Live Evaluation (`#11`)
+
+- **Real/Staged Dataset Collection:** Collect permitted non-sensitive dealership photos to expand `batch2_pilot` from `6` synthetic `dev/` seed assets (`75` planned slots remaining, `0` `held_out/` images) to `60–100` assets across all six rules, complete independent dual-annotator reconciliation for `held_out/`, calibrate quality thresholds against real dealership photos, and run opt-in live Gemini evaluation.
+- **Reusable Private Dealership Intake & Blinded Reconciliation (`auditra.vision.mahindra_intake`):**
+  - Validates external dealership `.zip` (`manifest.csv` + JPEG/PNG images) and optional requirements `.xlsx` workbooks with zip-slip/traversal rejection, size ceilings, image format/dimension/SHA-256 verification, and 64-bit `dHash` near-duplicate detection.
+  - Pseudonymizes outlets and captures into isolated `dev/` and `held_out/` directories outside Git worktrees, keeping raw identifiers, GPS coordinates, and unverified source labels strictly inside `private_only/` and never passing them to models or equating raw quality flags/labels with rule compliance.
+  - Evaluates `assess_image_quality()` on `dev` assets only (preserving heuristic thresholds until human-reviewed evidence justifies tuning), maps candidate categories to the six pilot rules without forcing automotive delivery/parking categories into retail rules, reassesses the 75 planned slots honestly, generates two blinded human annotation CSV sheets (`blinded_annotator_1.csv`, `blinded_annotator_2.csv`), and provides `--reconcile` to merge independent dual reviews (rejecting single/duplicate annotator impersonation).

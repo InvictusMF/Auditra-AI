@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/quality-warning-code.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python-and-json-transport",
+  "description": "Non-blocking photographic quality warning codes aligned with frontend UI.",
+  "enum": [
+    "low_resolution",
+    "blurry",
+    "too_dark",
+    "too_bright",
+    "framing_warning",
+    "ambiguous_view"
+  ],
+  "title": "QualityWarningCode",
+  "type": "string"
+}

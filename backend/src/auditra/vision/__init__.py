@@ -18,6 +18,7 @@ from auditra.vision.contracts import (
     QualityWarning,
     QualityWarningCode,
     ReferenceImageInput,
+    TokenUsage,
     VisionAnalyzer,
 )
 
@@ -36,5 +37,6 @@ __all__ = [
     "QualityWarning",
     "QualityWarningCode",
     "ReferenceImageInput",
+    "TokenUsage",
     "VisionAnalyzer",
 ]

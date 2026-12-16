@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/analysis-job-result.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python-and-json-transport",
+  "x-notes": "Returned by VisionAnalysisService.analyze_job(). Cross-field invariants enforced by Pydantic: error_code is null iff finding.processing_status == completed; retryable is false when processing_status is completed or failed.",
+  "$defs": {
+    "BoundingRegion": {
+      "description": "Normalized top-left bounding box within EXIF-oriented image bounds [0.0, 1.0].",
+      "properties": {
+        "evidence_id": {
+          "minLength": 1,
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "x_min": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "X Min",
+          "type": "number"
+        },
+        "y_min": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Y Min",
+          "type": "number"
+        },
+        "x_max": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "X Max",
+          "type": "number"
+        },
+        "y_max": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Y Max",
+          "type": "number"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "label",
+        "x_min",
+        "y_min",
+        "x_max",
+        "y_max"
+      ],
+      "title": "BoundingRegion",
+      "type": "object"
+    },
+    "ProcessingStatus": {
+      "description": "Lifecycle state of an analysis job, separate from the visual outcome.",
+      "enum": [
+        "pending",
+        "processing",
+        "completed",
+        "provider_unavailable",
+        "failed"
+      ],
+      "title": "ProcessingStatus",
+      "type": "string"
+    },
+    "ProposedFindingV2": {
+      "description": "Batch 2 multi-rule advisory finding returned for persistence and auditor review.",
+      "properties": {
+        "finding_id": {
+          "minLength": 1,
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "job_id": {
+          "minLength": 1,
+          "title": "Job Id",
+          "type": "string"
+        },
+        "audit_id": {
+          "minLength": 1,
+          "title": "Audit Id",
+          "type": "string"
+        },
+        "rule_id": {
+          "minLength": 1,
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "submission_id": {
+          "minLength": 1,
+          "title": "Submission Id",
+          "type": "string"
+        },
+        "submission_version": {
+          "minimum": 1,
+          "title": "Submission Version",
+          "type": "integer"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "processing_status": {
+          "$ref": "#/$defs/ProcessingStatus"
+        },
+        "proposed_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProposedOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "observation": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Observation",
+          "type": "string"
+        },
+        "bounding_regions": {
+          "items": {
+            "$ref": "#/$defs/BoundingRegion"
+          },
+          "title": "Bounding Regions",
+          "type": "array"
+        },
+        "quality_warnings": {
+          "items": {
+            "$ref": "#/$defs/QualityWarning"
+          },
+          "title": "Quality Warnings",
+          "type": "array"
+        },
+        "advisory_only": {
+          "const": true,
+          "default": true,
+          "title": "Advisory Only",
+          "type": "boolean"
+        },
+        "model_name": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Name"
+        },
+        "prompt_version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Version"
+        },
+        "completed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Completed At"
+        }
+      },
+      "required": [
+        "finding_id",
+        "job_id",
+        "audit_id",
+        "rule_id",
+        "submission_id",
+        "submission_version",
+        "processing_status",
+        "observation"
+      ],
+      "title": "ProposedFindingV2",
+      "type": "object"
+    },
+    "ProposedOutcome": {
+      "description": "Advisory visual outcome produced only when analysis completes.",
+      "enum": [
+        "pass",
+        "fail",
+        "insufficient_evidence",
+        "needs_review"
+      ],
+      "title": "ProposedOutcome",
+      "type": "string"
+    },
+    "QualityWarning": {
+      "description": "Actionable, non-blocking photographic quality warning.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/QualityWarningCode"
+        },
+        "severity": {
+          "const": "warning",
+          "default": "warning",
+          "title": "Severity",
+          "type": "string"
+        },
+        "guidance": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Guidance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "guidance"
+      ],
+      "title": "QualityWarning",
+      "type": "object"
+    },
+    "QualityWarningCode": {
+      "description": "Non-blocking photographic quality warning codes aligned with frontend UI.",
+      "enum": [
+        "low_resolution",
+        "blurry",
+        "too_dark",
+        "too_bright",
+        "framing_warning",
+        "ambiguous_view"
+      ],
+      "title": "QualityWarningCode",
+      "type": "string"
+    },
+    "TokenUsage": {
+      "description": "Optional token usage and verified cost telemetry for an analysis job.",
+      "properties": {
+        "input_token_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Token Count"
+        },
+        "output_token_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Token Count"
+        },
+        "total_token_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total Token Count"
+        },
+        "cost_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost Usd"
+        }
+      },
+      "title": "TokenUsage",
+      "type": "object"
+    }
+  },
+  "description": "Structured execution envelope returned by VisionAnalysisService.analyze_job.",
+  "properties": {
+    "finding": {
+      "$ref": "#/$defs/ProposedFindingV2"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error Code"
+    },
+    "retryable": {
+      "default": false,
+      "title": "Retryable",
+      "type": "boolean"
+    },
+    "latency_ms": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Latency Ms"
+    },
+    "token_usage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "finding"
+  ],
+  "title": "AnalysisJobResult",
+  "type": "object"
+}

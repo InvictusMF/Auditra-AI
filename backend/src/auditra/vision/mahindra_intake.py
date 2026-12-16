@@ -1,0 +1,1326 @@
+"""Reusable local intake, validation, mapping, and reconciliation for private dealership datasets.
+
+Designed to ingest an external ZIP archive containing `manifest.csv` and JPEG/PNG images plus an
+optional requirements `.xlsx` workbook into an isolated private directory outside any Git
+worktree. Never uploads private files or PII, never supplies raw source labels/notes to models,
+and never equates raw image labels or quality flags with verified rule compliance.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+import csv
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+from pathlib import Path, PurePosixPath
+import sys
+from typing import Any, Literal
+import xml.etree.ElementTree as ET
+import zipfile
+
+from PIL import Image, ImageOps
+from pydantic import BaseModel, Field
+
+from auditra.config import BACKEND_DIR, Settings, get_settings
+from auditra.services.image_validation import ImageValidationError, validate_image_bytes
+from auditra.vision.contracts import ProposedOutcome
+from auditra.vision.quality import DEFAULT_MAX_IMAGE_PIXELS, assess_image_quality
+from auditra.vision.rules import get_pilot_rule, list_pilot_rules
+
+DEFAULT_PILOT_MANIFEST_PATH = BACKEND_DIR / "evaluation" / "batch2_pilot" / "manifest.json"
+DEFAULT_SUBSET_TARGET = 84
+DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
+DEFAULT_DHASH_THRESHOLD = 6
+
+CATEGORY_MAPPING_SPEC: dict[str, dict[str, Any]] = {
+    "signage": {
+        "primary_rule_id": "rule_promo_signage_visible",
+        "candidate_rule_ids": [
+            "rule_promo_signage_visible",
+            "rule_promotional_material_present",
+        ],
+        "support_status": "mappable_requires_human_annotation",
+        "rationale": (
+            "Showroom signage photographs can directly evidence promotional/brand signage "
+            "visibility and collateral placement where captured in frame."
+        ),
+        "xlsx_keywords": ("signage", "fascia", "pylon", "directional", "brand"),
+    },
+    "interior_showroom": {
+        "primary_rule_id": "rule_inspection_area_clean",
+        "candidate_rule_ids": [
+            "rule_inspection_area_clean",
+            "rule_counter_unobstructed",
+            "rule_product_display_organized",
+            "rule_promotional_material_present",
+        ],
+        "support_status": "mappable_requires_human_annotation",
+        "rationale": (
+            "Interior showroom views commonly show floor cleanliness/hygiene, reception "
+            "counters, brochure/standee material, or showroom display organization; each "
+            "candidate rule must be human-scoped per photo."
+        ),
+        "xlsx_keywords": ("interior", "floor", "glass", "lighting", "standee", "clean"),
+    },
+    "customer_area": {
+        "primary_rule_id": "rule_inspection_area_clean",
+        "candidate_rule_ids": [
+            "rule_inspection_area_clean",
+            "rule_counter_unobstructed",
+            "rule_promotional_material_present",
+        ],
+        "support_status": "mappable_requires_human_annotation",
+        "rationale": (
+            "Customer lounge and reception photographs can support hygiene/housekeeping, "
+            "counter approach clearance, and promotional collateral presence checks."
+        ),
+        "xlsx_keywords": ("customer", "lounge", "reception", "seating", "brochure", "washroom"),
+    },
+    "display_vehicle": {
+        "primary_rule_id": "rule_product_display_organized",
+        "candidate_rule_ids": [
+            "rule_product_display_organized",
+            "rule_inspection_area_clean",
+        ],
+        "support_status": "partial_domain_adaptation_needed",
+        "rationale": (
+            "Display-vehicle bay photographs show showroom presentation and bay floor hygiene, "
+            "but pilot wording references retail/electronics display shelves and "
+            "rule_reference_display_match lacks approved reference images; human scoping needed."
+        ),
+        "xlsx_keywords": ("display", "vehicle", "bonnet", "placard", "merchandising"),
+    },
+    "exterior_showroom": {
+        "primary_rule_id": "rule_promo_signage_visible",
+        "candidate_rule_ids": [
+            "rule_promo_signage_visible",
+            "rule_inspection_area_clean",
+        ],
+        "support_status": "partial_view_conditional",
+        "rationale": (
+            "Exterior facade photos may show main fascia signage or entrance housekeeping "
+            "depending on framing; insufficient indoor counter/display proof."
+        ),
+        "xlsx_keywords": ("exterior", "facade", "entrance", "elevation", "board"),
+    },
+    "delivery_vehicle": {
+        "primary_rule_id": None,
+        "candidate_rule_ids": [],
+        "support_status": "unmatched_out_of_pilot_scope",
+        "rationale": (
+            "Automotive delivery bay/vehicle photographs do not automatically prove "
+            "electronics/retail showroom counter or indoor display rules; deferred to Batch 3."
+        ),
+        "xlsx_keywords": ("delivery", "handover", "bay", "unveiling"),
+    },
+    "parking": {
+        "primary_rule_id": None,
+        "candidate_rule_ids": [],
+        "support_status": "unmatched_out_of_pilot_scope",
+        "rationale": (
+            "Exterior customer/valet parking photos fall outside the six Batch 2 retail/showroom "
+            "pilot rules and are retained as unmatched inventory for Batch 3."
+        ),
+        "xlsx_keywords": ("parking", "valet", "lot", "traffic", "bay"),
+    },
+}
+
+COVERAGE_SCENARIO_COLUMNS: tuple[str, ...] = (
+    "compliant",
+    "non_compliant",
+    "uncertain_or_insufficient",
+    "low_light",
+    "blurry",
+    "cropped",
+    "missing_view",
+    "reference_comparison",
+    "duplicate",
+    "corrected_pair",
+)
+
+_BLINDED_CSV_HEADER: tuple[str, ...] = (
+    "case_id",
+    "split",
+    "pseudo_image_id",
+    "pseudo_outlet_id",
+    "pseudo_scene_id",
+    "relative_image_path",
+    "category",
+    "candidate_rule_ids",
+    "recommended_rule_id",
+    "required_view",
+    "annotator_id",
+    "expected_outcome",
+    "target_visibility",
+    "supporting_evidence",
+    "known_visual_limitations",
+)
+
+
+class XlsxRequirementRow(BaseModel):
+    """Sanitized workbook requirement row used only for domain traceability."""
+
+    trace_id: str
+    section: str
+    requirement: str
+    matched_pilot_rules: list[str] = Field(default_factory=list)
+
+
+class NearDuplicatePair(BaseModel):
+    """Pair of visually near-identical images identified via perceptual dHash."""
+
+    image_id_a: str
+    image_id_b: str
+    split_a: str
+    split_b: str
+    cross_split: bool
+    hamming_distance: int
+
+
+class CoverageMatrixCell(BaseModel):
+    """Per-rule x split candidate and scenario coverage accounting."""
+
+    rule_id: str
+    split: Literal["dev", "held_out"]
+    planned_slots: int
+    synthetic_dev_seed_count: int = 0
+    candidate_real_image_count: int = 0
+    annotated_case_count: int = 0
+    reconciled_case_count: int = 0
+    missing_reference_baselines: int = 0
+    scenario_support: dict[str, int] = Field(default_factory=dict)
+    reassessment_status: str
+    gaps: list[str] = Field(default_factory=list)
+
+
+class SlotReassessmentSummary(BaseModel):
+    """Honest reassessment of the 75 planned Batch 2 acquisition slots."""
+
+    total_planned_slots: int
+    slots_filled_now: int
+    slots_candidate_pending_human_annotation: int
+    slots_blocked_missing_reference_or_mismatch: int
+    slots_unmatched_outside_pilot_rules: int
+    rationale: str
+
+
+class MahindraIntakeReport(BaseModel):
+    """Sanitized aggregate report safe for engineering logs (never includes raw PII/notes)."""
+
+    generated_at: str
+    dataset_version: str
+    dry_run: bool
+    permission_status: str
+    total_archive_entries: int
+    csv_row_count: int
+    valid_image_count: int
+    invalid_or_unreadable_count: int
+    orphan_archive_images: int
+    missing_archive_images: int
+    unique_sha256_count: int
+    exact_duplicate_groups: int
+    near_duplicate_pair_count: int
+    cross_split_exact_leakage: bool
+    cross_split_near_duplicate_count: int
+    split_counts: dict[str, int]
+    outlet_image_counts: dict[str, int]
+    category_counts: dict[str, int]
+    source_label_counts: dict[str, int]
+    source_label_vs_gemini_agreement_count: int
+    source_agreement_note: str
+    dimensions_summary: dict[str, int]
+    exif_present_count: int
+    source_lighting_populated_count: int
+    subset_selected_count: int
+    reserve_inventory_count: int
+    unmatched_category_count: int
+    dev_quality_diagnostics: dict[str, Any]
+    xlsx_traceability_count: int
+    slot_reassessment: SlotReassessmentSummary
+    coverage_matrix: list[CoverageMatrixCell]
+    near_duplicate_pairs: list[NearDuplicatePair] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _ParsedArchiveImage:
+    row_index: int
+    pseudo_image_id: str
+    pseudo_outlet_id: str
+    pseudo_scene_id: str
+    split: Literal["dev", "held_out"]
+    selection_role: Literal["eval_subset", "reserve", "unmatched"]
+    category: str
+    candidate_rule_ids: tuple[str, ...]
+    primary_rule_id: str | None
+    mapping_status: str
+    raw_file_member: str
+    relative_eval_path: str
+    sha256_hex: str
+    dhash_int: int
+    byte_size: int
+    width: int
+    height: int
+    media_type: str
+    exif_orientation_present: bool
+    source_lighting_present: bool
+    raw_label: str
+    raw_gemini_status: str
+    raw_agreement: bool
+    raw_dealership_code: str
+    raw_dealership_name: str
+    raw_captured_at: str
+
+
+def _validate_archive_member_path(member_name: str) -> PurePosixPath:
+    if "\x00" in member_name:
+        raise ValueError(f"Null byte in archive member: {member_name!r}")
+    normalized = member_name.replace("\\", "/")
+    posix = PurePosixPath(normalized)
+    if posix.is_absolute() or (len(normalized) >= 2 and normalized[1] == ":"):
+        raise ValueError(f"Absolute or drive path disallowed in archive: {member_name}")
+    if ".." in posix.parts:
+        raise ValueError(f"Parent traversal '..' disallowed in archive: {member_name}")
+    return posix
+
+
+def _compute_dhash_64(image: Image.Image) -> int:
+    """Compute a deterministic 64-bit difference hash on the EXIF-oriented grayscale image."""
+    oriented = ImageOps.exif_transpose(image).convert("L")
+    resized = oriented.resize((9, 8), Image.Resampling.BILINEAR)
+    pixels_fn = getattr(resized, "get_flattened_data", resized.getdata)
+    pixels = list(pixels_fn())
+    bits = 0
+    for row in range(8):
+        offset = row * 9
+        for col in range(8):
+            bits = (bits << 1) | (1 if pixels[offset + col] < pixels[offset + col + 1] else 0)
+    return bits
+
+
+def _hamming_distance(a: int, b: int) -> int:
+    return (a ^ b).bit_count()
+
+
+def _parse_xlsx_requirements(xlsx_path: Path | None) -> list[XlsxRequirementRow]:
+    if xlsx_path is None:
+        return []
+    if not xlsx_path.is_file():
+        raise FileNotFoundError(f"Requirements workbook not found: {xlsx_path}")
+
+    with zipfile.ZipFile(xlsx_path, "r") as zf:
+        for name in zf.namelist():
+            _validate_archive_member_path(name)
+
+        shared_strings: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in ss_root:
+                text_parts = [elem.text or "" for elem in si.iter() if elem.tag.endswith("}t")]
+                shared_strings.append("".join(text_parts).strip())
+
+        sheet_names = sorted(n for n in zf.namelist() if n.startswith("xl/worksheets/sheet"))
+        if not sheet_names:
+            return []
+        sheet_root = ET.fromstring(zf.read(sheet_names[0]))
+
+    rows_data: list[list[str]] = []
+    for row_elem in sheet_root.iter():
+        if not row_elem.tag.endswith("}row"):
+            continue
+        cells: list[str] = []
+        for cell_elem in row_elem:
+            if not cell_elem.tag.endswith("}c"):
+                continue
+            cell_type = cell_elem.attrib.get("t", "")
+            val_elem = next((c for c in cell_elem if c.tag.endswith("}v")), None)
+            if val_elem is None or val_elem.text is None:
+                is_elem = next((c for c in cell_elem if c.tag.endswith("}is")), None)
+                text_val = (
+                    "".join(t.text or "" for t in is_elem.iter() if t.tag.endswith("}t")).strip()
+                    if is_elem is not None
+                    else ""
+                )
+                cells.append(text_val)
+                continue
+            raw_val = val_elem.text.strip()
+            if cell_type == "s" and raw_val.isdigit():
+                idx = int(raw_val)
+                cells.append(shared_strings[idx] if idx < len(shared_strings) else raw_val)
+            else:
+                cells.append(raw_val)
+        if any(cells):
+            rows_data.append(cells)
+
+    parsed: list[XlsxRequirementRow] = []
+    current_section = "General"
+    for row_idx, cells in enumerate(rows_data, start=1):
+        joined = " | ".join(c for c in cells if c).strip()
+        if not joined:
+            continue
+        if len(cells) == 1 and len(joined) < 80:
+            current_section = joined
+            continue
+        lowered = joined.lower()
+        matched_rules: list[str] = []
+        for _cat, spec in CATEGORY_MAPPING_SPEC.items():
+            if any(kw in lowered for kw in spec["xlsx_keywords"]):
+                for rule_id in spec["candidate_rule_ids"]:
+                    if rule_id not in matched_rules:
+                        matched_rules.append(rule_id)
+        parsed.append(
+            XlsxRequirementRow(
+                trace_id=f"xlsx_row_{row_idx:03d}",
+                section=current_section,
+                requirement=joined[:240],
+                matched_pilot_rules=matched_rules,
+            )
+        )
+    return parsed
+
+
+def _parse_raw_gemini_status(raw_value: str) -> str:
+    text = (raw_value or "").strip()
+    if not text:
+        return ""
+    if text.startswith("{"):
+        try:
+            payload = json.loads(text)
+            if isinstance(payload, dict):
+                return str(payload.get("status", "")).strip().lower()
+        except json.JSONDecodeError:
+            return text.lower()
+    return text.lower()
+
+
+def _select_eval_subset(
+    items: list[dict[str, Any]],
+    *,
+    subset_target: int,
+) -> tuple[set[str], set[str]]:
+    """Select a balanced subset (60-100 images) across mapped categories & splits without leaking PII."""
+    eligible = [item for item in items if item["primary_rule_id"] is not None]
+    if len(eligible) <= subset_target:
+        return {item["pseudo_image_id"] for item in eligible}, set()
+
+    by_bucket: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for item in eligible:
+        by_bucket[(item["split"], item["category"], item["raw_label"] or "unknown")].append(item)
+
+    selected_ids: set[str] = set()
+    # Deterministic round-robin across (split, category, raw_label) buckets so every category & split is balanced
+    bucket_keys = sorted(by_bucket.keys())
+    idx = 0
+    while len(selected_ids) < subset_target and bucket_keys:
+        progressed = False
+        for key in bucket_keys:
+            bucket = by_bucket[key]
+            if idx < len(bucket):
+                selected_ids.add(bucket[idx]["pseudo_image_id"])
+                progressed = True
+                if len(selected_ids) >= subset_target:
+                    break
+        if not progressed:
+            break
+        idx += 1
+
+    reserve_ids = {
+        item["pseudo_image_id"] for item in eligible if item["pseudo_image_id"] not in selected_ids
+    }
+    return selected_ids, reserve_ids
+
+
+def _build_coverage_matrix(
+    *,
+    pilot_manifest: dict[str, Any] | None,
+    parsed_images: list[_ParsedArchiveImage],
+    subset_ids: set[str],
+    dev_warning_counts_by_rule: dict[str, Counter[str]],
+    exact_dup_ids: set[str],
+    near_dup_ids: set[str],
+) -> tuple[list[CoverageMatrixCell], SlotReassessmentSummary]:
+    planned = pilot_manifest.get("planned_acquisitions", []) if pilot_manifest else []
+    synth_images = pilot_manifest.get("images", []) if pilot_manifest else []
+
+    planned_by_rule_split: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for slot in planned:
+        rule_id = slot.get("rule_id")
+        split = slot.get("split")
+        if isinstance(rule_id, str) and split in {"dev", "held_out"}:
+            planned_by_rule_split[(rule_id, split)].append(slot)
+
+    synth_by_rule_split: Counter[tuple[str, str]] = Counter()
+    for img in synth_images:
+        if img.get("image_type") == "synthetic" and img.get("rule_id") and img.get("split"):
+            synth_by_rule_split[(str(img["rule_id"]), str(img["split"]))] += 1
+
+    cells: list[CoverageMatrixCell] = []
+    candidate_slot_capacity = 0
+    blocked_ref_slots = 0
+
+    for rule_def in list_pilot_rules():
+        for split in ("dev", "held_out"):
+            slots = planned_by_rule_split.get((rule_def.rule_id, split), [])
+            matching = [
+                img
+                for img in parsed_images
+                if img.split == split
+                and rule_def.rule_id in img.candidate_rule_ids
+                and img.pseudo_image_id in subset_ids
+            ]
+            warning_counter = (
+                dev_warning_counts_by_rule.get(rule_def.rule_id, Counter())
+                if split == "dev"
+                else Counter()
+            )
+            dup_count = sum(
+                1
+                for img in matching
+                if img.pseudo_image_id in exact_dup_ids or img.pseudo_image_id in near_dup_ids
+            )
+            ref_req_count = sum(1 for s in slots if s.get("reference_image_required"))
+            if rule_def.reference_image_required:
+                blocked_ref_slots += len(slots)
+                reassessment = (
+                    "blocked_missing_approved_reference_baseline"
+                    if len(slots) > 0
+                    else "blocked_no_reference_baseline"
+                )
+            elif len(matching) > 0:
+                candidate_slot_capacity += min(len(slots), len(matching))
+                reassessment = "candidate_scenes_present_pending_blinded_human_annotation"
+            else:
+                reassessment = "unfilled_no_candidate_scenes"
+
+            gaps: list[str] = []
+            if rule_def.reference_image_required:
+                gaps.append("Zero approved reference baseline photos exist in Mahindra ZIP.")
+            if not matching:
+                gaps.append("No candidate Mahindra scenes map reliably to this rule.")
+            else:
+                gaps.append("Blinded dual-annotator ground truth is still pending (never auto-map source label).")
+            if warning_counter.get("too_dark", 0) == 0 and split == "dev":
+                gaps.append("Insufficient low-light stress examples verified in dev.")
+            if warning_counter.get("blurry", 0) == 0 and split == "dev":
+                gaps.append("Insufficient motion-blur stress examples verified in dev.")
+
+            scenario_map = {col: 0 for col in COVERAGE_SCENARIO_COLUMNS}
+            scenario_map["low_light"] = int(warning_counter.get("too_dark", 0))
+            scenario_map["blurry"] = int(warning_counter.get("blurry", 0))
+            scenario_map["duplicate"] = dup_count
+            scenario_map["reference_comparison"] = 0
+
+            cells.append(
+                CoverageMatrixCell(
+                    rule_id=rule_def.rule_id,
+                    split=split,
+                    planned_slots=len(slots),
+                    synthetic_dev_seed_count=synth_by_rule_split[(rule_def.rule_id, split)],
+                    candidate_real_image_count=len(matching),
+                    annotated_case_count=0,
+                    reconciled_case_count=0,
+                    missing_reference_baselines=(
+                        len(matching) if rule_def.reference_image_required else ref_req_count
+                    ),
+                    scenario_support=scenario_map,
+                    reassessment_status=reassessment,
+                    gaps=gaps,
+                )
+            )
+
+    unmatched_count = sum(1 for img in parsed_images if img.primary_rule_id is None)
+    reassessment_summary = SlotReassessmentSummary(
+        total_planned_slots=len(planned),
+        slots_filled_now=0,
+        slots_candidate_pending_human_annotation=candidate_slot_capacity,
+        slots_blocked_missing_reference_or_mismatch=blocked_ref_slots,
+        slots_unmatched_outside_pilot_rules=unmatched_count,
+        rationale=(
+            "0 of 75 planned slots are filled by count alone: all candidate Mahindra photos still "
+            "lack blinded human rule annotations, 12 reference-display slots lack approved reference "
+            "baselines, and delivery_vehicle/parking images fall outside retail pilot rules."
+        ),
+    )
+    return cells, reassessment_summary
+
+
+def run_mahindra_intake(
+    *,
+    zip_path: Path,
+    output_dir: Path,
+    xlsx_path: Path | None = None,
+    pilot_manifest_path: Path | None = DEFAULT_PILOT_MANIFEST_PATH,
+    dry_run: bool = False,
+    overwrite: bool = False,
+    subset_target: int = DEFAULT_SUBSET_TARGET,
+    settings: Settings | None = None,
+) -> MahindraIntakeReport:
+    """Validate, pseudonymize, map, split-isolate, and inventory a private dealership dataset ZIP."""
+    if not zip_path.is_file():
+        raise FileNotFoundError(f"ZIP archive not found: {zip_path}")
+
+    resolved_settings = settings or get_settings()
+    resolved_output = output_dir.resolve()
+    manifest_out_path = resolved_output / "manifest.json"
+    if not dry_run and not overwrite and manifest_out_path.exists():
+        raise FileExistsError(
+            f"Refusing to overwrite existing intake output at {resolved_output}; pass overwrite=True."
+        )
+
+    xlsx_rows = _parse_xlsx_requirements(xlsx_path)
+    pilot_manifest: dict[str, Any] | None = None
+    if pilot_manifest_path is not None and pilot_manifest_path.is_file():
+        pilot_manifest = json.loads(pilot_manifest_path.read_text(encoding="utf-8"))
+
+    errors: list[str] = []
+    parsed_candidates: list[dict[str, Any]] = []
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = zf.infolist()
+        total_uncompressed = sum(info.file_size for info in infos)
+        if total_uncompressed > DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+            raise ValueError(
+                f"Archive uncompressed size {total_uncompressed} exceeds safety ceiling "
+                f"{DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES} bytes."
+            )
+
+        member_map: dict[str, zipfile.ZipInfo] = {}
+        for info in infos:
+            _validate_archive_member_path(info.filename)
+            normalized = info.filename.replace("\\", "/")
+            if info.is_dir():
+                continue
+            member_map[normalized] = info
+
+        csv_members = [m for m in member_map if m.lower().endswith("manifest.csv")]
+        if len(csv_members) != 1:
+            raise ValueError(f"Expected exactly 1 manifest.csv inside ZIP, found {len(csv_members)}.")
+        csv_member_name = csv_members[0]
+        csv_prefix = str(PurePosixPath(csv_member_name).parent)
+        if csv_prefix == ".":
+            csv_prefix = ""
+
+        csv_bytes = zf.read(csv_member_name)
+        csv_reader = csv.DictReader(io.StringIO(csv_bytes.decode("utf-8-sig")))
+        csv_rows = list(csv_reader)
+
+        referenced_members: set[str] = {csv_member_name}
+        raw_outlets_order: list[str] = []
+        outlet_alias_map: dict[str, str] = {}
+
+        # Pre-pass: determine sorted outlet keys deterministically so Outlet 1 -> dev, Outlet 2 -> held_out
+        distinct_outlets = sorted(
+            {
+                (row.get("dealership_code") or row.get("dealership_name") or "unknown").strip()
+                for row in csv_rows
+            }
+        )
+        for idx_o, raw_key in enumerate(distinct_outlets, start=1):
+            outlet_alias_map[raw_key] = f"mh_outlet_{idx_o:02d}"
+            raw_outlets_order.append(raw_key)
+
+        split_for_outlet: dict[str, Literal["dev", "held_out"]] = {}
+        for idx_o, raw_key in enumerate(raw_outlets_order):
+            split_for_outlet[raw_key] = "dev" if idx_o % 2 == 0 else "held_out"
+
+        sha_groups: dict[str, list[str]] = defaultdict(list)
+        label_counts: Counter[str] = Counter()
+        category_counts: Counter[str] = Counter()
+        agreement_count = 0
+        exif_present_count = 0
+        source_lighting_populated = 0
+        dim_counts: Counter[str] = Counter()
+        invalid_count = 0
+        missing_archive_images = 0
+
+        for idx_r, row in enumerate(csv_rows, start=1):
+            raw_rel = (row.get("file") or "").strip().replace("\\", "/")
+            if not raw_rel:
+                missing_archive_images += 1
+                errors.append(f"Row {idx_r}: missing 'file' value.")
+                continue
+
+            _validate_archive_member_path(raw_rel)
+            member_key = f"{csv_prefix}/{raw_rel}".lstrip("/") if csv_prefix else raw_rel
+            if member_key not in member_map:
+                missing_archive_images += 1
+                errors.append(f"Row {idx_r}: referenced image missing from ZIP: {member_key}")
+                continue
+            referenced_members.add(member_key)
+
+            raw_bytes = zf.read(member_key)
+            try:
+                validated = validate_image_bytes(
+                    raw_bytes,
+                    declared_media_type=None,
+                    max_upload_bytes=resolved_settings.max_upload_bytes,
+                    max_image_pixels=resolved_settings.max_image_pixels,
+                )
+            except ImageValidationError as exc:
+                invalid_count += 1
+                errors.append(f"Row {idx_r}: invalid image {member_key}: {exc.detail}")
+                continue
+
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                exif_tags = img.getexif()
+                exif_present = bool(exif_tags and 274 in exif_tags)
+                dhash_int = _compute_dhash_64(img)
+
+            if exif_present:
+                exif_present_count += 1
+
+            raw_outlet_key = (
+                row.get("dealership_code") or row.get("dealership_name") or "unknown"
+            ).strip()
+            pseudo_outlet = outlet_alias_map[raw_outlet_key]
+            split = split_for_outlet[raw_outlet_key]
+            pseudo_image_id = f"mh_img_{idx_r:04d}"
+            category = (row.get("category") or "unknown").strip().lower()
+            spec = CATEGORY_MAPPING_SPEC.get(
+                category,
+                {
+                    "primary_rule_id": None,
+                    "candidate_rule_ids": [],
+                    "support_status": "unmatched_out_of_pilot_scope",
+                },
+            )
+            raw_label = (row.get("label") or "").strip().lower()
+            raw_gemini = _parse_raw_gemini_status(row.get("gemini_label") or "")
+            raw_agree = (raw_label == "good" and raw_gemini == "compliant") or (
+                raw_label == "bad" and raw_gemini == "non_compliant"
+            )
+            if raw_agree:
+                agreement_count += 1
+            if (row.get("lighting") or "").strip():
+                source_lighting_populated += 1
+
+            label_counts[raw_label or "missing"] += 1
+            category_counts[category] += 1
+            dim_counts[f"{validated.width}x{validated.height}"] += 1
+            sha_groups[validated.sha256_hex].append(pseudo_image_id)
+
+            ext = ".png" if validated.media_type == "image/png" else ".jpg"
+            pseudo_scene_id = f"{pseudo_outlet}_{category}"
+            relative_eval_path = f"{split}/{pseudo_scene_id}/{pseudo_image_id}{ext}"
+
+            parsed_candidates.append(
+                {
+                    "row_index": idx_r,
+                    "pseudo_image_id": pseudo_image_id,
+                    "pseudo_outlet_id": pseudo_outlet,
+                    "pseudo_scene_id": pseudo_scene_id,
+                    "split": split,
+                    "category": category,
+                    "candidate_rule_ids": tuple(spec["candidate_rule_ids"]),
+                    "primary_rule_id": spec["primary_rule_id"],
+                    "mapping_status": spec["support_status"],
+                    "raw_file_member": member_key,
+                    "relative_eval_path": relative_eval_path,
+                    "sha256_hex": validated.sha256_hex,
+                    "dhash_int": dhash_int,
+                    "byte_size": validated.byte_size,
+                    "width": validated.width,
+                    "height": validated.height,
+                    "media_type": validated.media_type,
+                    "exif_orientation_present": exif_present,
+                    "source_lighting_present": bool((row.get("lighting") or "").strip()),
+                    "raw_label": raw_label,
+                    "raw_gemini_status": raw_gemini,
+                    "raw_agreement": raw_agree,
+                    "raw_dealership_code": (row.get("dealership_code") or "").strip(),
+                    "raw_dealership_name": (row.get("dealership_name") or "").strip(),
+                    "raw_captured_at": (row.get("captured_at") or "").strip(),
+                    "raw_bytes": raw_bytes,
+                }
+            )
+
+        orphan_members = [
+            m
+            for m in member_map
+            if m not in referenced_members
+            and m.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+        ]
+        if orphan_members:
+            errors.append(f"{len(orphan_members)} archive image(s) not listed in manifest.csv.")
+
+    subset_ids, reserve_ids = _select_eval_subset(
+        parsed_candidates,
+        subset_target=subset_target,
+    )
+
+    parsed_images: list[_ParsedArchiveImage] = []
+    raw_bytes_by_id: dict[str, bytes] = {}
+    for item in parsed_candidates:
+        role: Literal["eval_subset", "reserve", "unmatched"]
+        if item["primary_rule_id"] is None:
+            role = "unmatched"
+        elif item["pseudo_image_id"] in subset_ids:
+            role = "eval_subset"
+        else:
+            role = "reserve"
+        raw_bytes_by_id[item["pseudo_image_id"]] = item["raw_bytes"]
+        parsed_images.append(
+            _ParsedArchiveImage(
+                row_index=item["row_index"],
+                pseudo_image_id=item["pseudo_image_id"],
+                pseudo_outlet_id=item["pseudo_outlet_id"],
+                pseudo_scene_id=item["pseudo_scene_id"],
+                split=item["split"],
+                selection_role=role,
+                category=item["category"],
+                candidate_rule_ids=item["candidate_rule_ids"],
+                primary_rule_id=item["primary_rule_id"],
+                mapping_status=item["mapping_status"],
+                raw_file_member=item["raw_file_member"],
+                relative_eval_path=item["relative_eval_path"],
+                sha256_hex=item["sha256_hex"],
+                dhash_int=item["dhash_int"],
+                byte_size=item["byte_size"],
+                width=item["width"],
+                height=item["height"],
+                media_type=item["media_type"],
+                exif_orientation_present=item["exif_orientation_present"],
+                source_lighting_present=item["source_lighting_present"],
+                raw_label=item["raw_label"],
+                raw_gemini_status=item["raw_gemini_status"],
+                raw_agreement=item["raw_agreement"],
+                raw_dealership_code=item["raw_dealership_code"],
+                raw_dealership_name=item["raw_dealership_name"],
+                raw_captured_at=item["raw_captured_at"],
+            )
+        )
+
+    # Exact SHA-256 duplicates + dHash near-duplicate pairs (including cross-split checks)
+    exact_dup_groups = {h: ids for h, ids in sha_groups.items() if len(ids) > 1}
+    exact_dup_ids = {img_id for ids in exact_dup_groups.values() for img_id in ids}
+    cross_split_exact = False
+    img_by_id = {img.pseudo_image_id: img for img in parsed_images}
+    for ids in exact_dup_groups.values():
+        if len({img_by_id[i].split for i in ids}) > 1:
+            cross_split_exact = True
+
+    near_pairs: list[NearDuplicatePair] = []
+    near_dup_ids: set[str] = set()
+    for i in range(len(parsed_images)):
+        a = parsed_images[i]
+        for j in range(i + 1, len(parsed_images)):
+            b = parsed_images[j]
+            if a.sha256_hex == b.sha256_hex:
+                continue
+            dist = _hamming_distance(a.dhash_int, b.dhash_int)
+            if dist <= DEFAULT_DHASH_THRESHOLD:
+                near_dup_ids.add(a.pseudo_image_id)
+                near_dup_ids.add(b.pseudo_image_id)
+                near_pairs.append(
+                    NearDuplicatePair(
+                        image_id_a=a.pseudo_image_id,
+                        image_id_b=b.pseudo_image_id,
+                        split_a=a.split,
+                        split_b=b.split,
+                        cross_split=(a.split != b.split),
+                        hamming_distance=dist,
+                    )
+                )
+
+    # Run assess_image_quality strictly on dev split only (never tune thresholds on held_out)
+    dev_warning_code_counts: Counter[str] = Counter()
+    dev_warning_counts_by_rule: dict[str, Counter[str]] = defaultdict(Counter)
+    dev_checked_count = 0
+    for img in parsed_images:
+        if img.split != "dev":
+            continue
+        dev_checked_count += 1
+        warnings = assess_image_quality(
+            raw_bytes_by_id[img.pseudo_image_id],
+            img.media_type,  # type: ignore[arg-type]
+            max_image_pixels=resolved_settings.max_image_pixels or DEFAULT_MAX_IMAGE_PIXELS,
+        )
+        for warning in warnings:
+            dev_warning_code_counts[warning.code.value] += 1
+            if img.primary_rule_id:
+                dev_warning_counts_by_rule[img.primary_rule_id][warning.code.value] += 1
+
+    coverage_matrix, slot_reassessment = _build_coverage_matrix(
+        pilot_manifest=pilot_manifest,
+        parsed_images=parsed_images,
+        subset_ids=subset_ids,
+        dev_warning_counts_by_rule=dev_warning_counts_by_rule,
+        exact_dup_ids=exact_dup_ids,
+        near_dup_ids=near_dup_ids,
+    )
+
+    split_counts = dict(Counter(img.split for img in parsed_images))
+    outlet_counts = dict(Counter(img.pseudo_outlet_id for img in parsed_images))
+    unmatched_count = sum(1 for img in parsed_images if img.selection_role == "unmatched")
+
+    report = MahindraIntakeReport(
+        generated_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        dataset_version="mahindra-b2-private-v1",
+        dry_run=dry_run,
+        permission_status="local_inspection_authorized_cloud_transmission_pending_consent",
+        total_archive_entries=len(member_map),
+        csv_row_count=len(csv_rows),
+        valid_image_count=len(parsed_images),
+        invalid_or_unreadable_count=invalid_count,
+        orphan_archive_images=len(orphan_members),
+        missing_archive_images=missing_archive_images,
+        unique_sha256_count=len(sha_groups),
+        exact_duplicate_groups=len(exact_dup_groups),
+        near_duplicate_pair_count=len(near_pairs),
+        cross_split_exact_leakage=cross_split_exact,
+        cross_split_near_duplicate_count=sum(1 for p in near_pairs if p.cross_split),
+        split_counts=split_counts,
+        outlet_image_counts=outlet_counts,
+        category_counts=dict(sorted(category_counts.items())),
+        source_label_counts=dict(sorted(label_counts.items())),
+        source_label_vs_gemini_agreement_count=agreement_count,
+        source_agreement_note=(
+            "Observed 100% column equality between raw 'label' and 'gemini_label' originates "
+            "from unverified upstream metadata and MUST NOT be treated as model accuracy."
+        ),
+        dimensions_summary=dict(sorted(dim_counts.items())),
+        exif_present_count=exif_present_count,
+        source_lighting_populated_count=source_lighting_populated,
+        subset_selected_count=len(subset_ids),
+        reserve_inventory_count=len(reserve_ids),
+        unmatched_category_count=unmatched_count,
+        dev_quality_diagnostics={
+            "scope": "dev_split_only",
+            "dev_images_checked": dev_checked_count,
+            "warning_code_counts": dict(sorted(dev_warning_code_counts.items())),
+            "threshold_change_made": False,
+            "note": (
+                "Quality warnings are advisory diagnostics only and never equate to compliance."
+            ),
+        },
+        xlsx_traceability_count=len(xlsx_rows),
+        slot_reassessment=slot_reassessment,
+        coverage_matrix=coverage_matrix,
+        near_duplicate_pairs=near_pairs,
+        errors=errors,
+    )
+
+    if dry_run:
+        return report
+
+    _write_private_outputs(
+        output_dir=resolved_output,
+        report=report,
+        parsed_images=parsed_images,
+        raw_bytes_by_id=raw_bytes_by_id,
+        xlsx_rows=xlsx_rows,
+        exact_dup_ids=exact_dup_ids,
+    )
+    return report
+
+
+def _write_private_outputs(
+    *,
+    output_dir: Path,
+    report: MahindraIntakeReport,
+    parsed_images: list[_ParsedArchiveImage],
+    raw_bytes_by_id: dict[str, bytes],
+    xlsx_rows: list[XlsxRequirementRow],
+    exact_dup_ids: set[str],
+) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    private_dir = output_dir / "private_only"
+    private_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Extract pseudonymized images cleanly into dev/ and held_out/ folders
+    manifest_images: list[dict[str, Any]] = []
+    manifest_cases: list[dict[str, Any]] = []
+    linkage_rows: list[dict[str, Any]] = []
+    blinded_rows: list[list[str]] = []
+
+    for img in parsed_images:
+        dest_file = output_dir / img.relative_eval_path
+        dest_file.parent.mkdir(parents=True, exist_ok=True)
+        dest_file.write_bytes(raw_bytes_by_id[img.pseudo_image_id])
+
+        # Traceability stays strictly inside private_only/
+        linkage_rows.append(
+            {
+                "pseudo_image_id": img.pseudo_image_id,
+                "pseudo_outlet_id": img.pseudo_outlet_id,
+                "split": img.split,
+                "selection_role": img.selection_role,
+                "category": img.category,
+                "mapping_status": img.mapping_status,
+                "primary_rule_id": img.primary_rule_id,
+                "candidate_rule_ids": list(img.candidate_rule_ids),
+                "raw_dealership_code": img.raw_dealership_code,
+                "raw_dealership_name": img.raw_dealership_name,
+                "raw_file_member": img.raw_file_member,
+                "raw_captured_at": img.raw_captured_at,
+                "source_label": img.raw_label,
+                "source_gemini_status": img.raw_gemini_status,
+                "sha256_hex": img.sha256_hex,
+                "dhash_hex": f"{img.dhash_int:016x}",
+            }
+        )
+
+        # Subset mapped entries go into manifest images + pending test_cases (zero labels fabricated!)
+        if img.selection_role == "eval_subset" and img.primary_rule_id is not None:
+            rule_def = get_pilot_rule(img.primary_rule_id)
+            manifest_images.append(
+                {
+                    "image_id": img.pseudo_image_id,
+                    "filename": img.relative_eval_path,
+                    "scene_id": img.pseudo_scene_id,
+                    "outlet_id": img.pseudo_outlet_id,
+                    "rule_id": img.primary_rule_id,
+                    "expected_outcome": None,
+                    "split": img.split,
+                    "provenance": (
+                        "Private dealership sample archive (pseudonymized 2026-12-16); "
+                        "cloud transmission pending explicit permission."
+                    ),
+                    "license": "private-client-sample-local-eval-only",
+                    "image_type": "real",
+                    "sha256_hex": img.sha256_hex,
+                    "width": img.width,
+                    "height": img.height,
+                    "media_type": img.media_type,
+                    "annotation_status": "pending_annotation",
+                    "reference_image_id": None,
+                    "related_image_ids": [],
+                    "is_duplicate": img.pseudo_image_id in exact_dup_ids,
+                    "scenario_tags": [img.category, img.mapping_status],
+                    "annotation": {
+                        "expected_outcome": None,
+                        "supporting_evidence": "",
+                        "known_visual_limitations": (
+                            "Awaiting independent blinded human review; source label/gemini_label "
+                            "withheld due to unverified provenance."
+                        ),
+                        "annotation_source": "pending_blinded_human_review",
+                        "annotator_1": None,
+                        "annotator_2": None,
+                        "agreement": None,
+                        "reconciliation_decision": None,
+                        "reconciliation_rationale": None,
+                    },
+                }
+            )
+            case_id = f"mh_case_{img.pseudo_image_id}"
+            manifest_cases.append(
+                {
+                    "case_id": case_id,
+                    "split": img.split,
+                    "scene_id": img.pseudo_scene_id,
+                    "outlet_id": img.pseudo_outlet_id,
+                    "rule_id": img.primary_rule_id,
+                    "rule_category": rule_def.category,
+                    "rule_criterion": rule_def.rule_criterion,
+                    "required_view": rule_def.required_view,
+                    "evidence_image_ids": [img.pseudo_image_id],
+                    "reference_image_id": None,
+                    "expected_outcome": None,
+                    "annotation_status": "pending_annotation",
+                    "annotation": {
+                        "expected_outcome": None,
+                        "supporting_evidence": "",
+                        "known_visual_limitations": "Pending blinded human review.",
+                        "annotation_source": "pending_blinded_human_review",
+                        "annotator_1": None,
+                        "annotator_2": None,
+                        "agreement": None,
+                        "reconciliation_decision": None,
+                        "reconciliation_rationale": None,
+                    },
+                }
+            )
+            blinded_rows.append(
+                [
+                    case_id,
+                    img.split,
+                    img.pseudo_image_id,
+                    img.pseudo_outlet_id,
+                    img.pseudo_scene_id,
+                    img.relative_eval_path,
+                    img.category,
+                    ",".join(img.candidate_rule_ids),
+                    img.primary_rule_id,
+                    rule_def.required_view,
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                ]
+            )
+
+    eval_manifest = {
+        "dataset_version": report.dataset_version,
+        "dataset_status": "pending_human_annotation",
+        "present_image_count": len(manifest_images),
+        "description": (
+            "Pseudonymized Batch 2 evaluation subset generated from private dealership sample ZIP. "
+            "All cases remain pending_annotation until independent human annotators complete "
+            "private_only/blinded_annotator_1.csv and private_only/blinded_annotator_2.csv."
+        ),
+        "canonical_rules": [r.rule_id for r in list_pilot_rules()],
+        "images": manifest_images,
+        "reference_images": [],
+        "test_cases": manifest_cases,
+    }
+    (output_dir / "manifest.json").write_text(
+        json.dumps(eval_manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    (output_dir / "mahindra_intake_report.json").write_text(
+        report.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+
+    (private_dir / "private_linkage_do_not_publish.json").write_text(
+        json.dumps(
+            {
+                "warning": "CONTAINS PRIVATE CLIENT IDENTIFIERS AND RAW METADATA. DO NOT COMMIT OR UPLOAD.",
+                "records": linkage_rows,
+                "xlsx_traceability": [row.model_dump() for row in xlsx_rows],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    for sheet_idx in (1, 2):
+        csv_path = private_dir / f"blinded_annotator_{sheet_idx}.csv"
+        with csv_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(_BLINDED_CSV_HEADER)
+            writer.writerows(blinded_rows)
+
+
+class ReconciliationReport(BaseModel):
+    """Summary of reconciling two independent blinded human annotation CSV sheets."""
+
+    dataset_dir: str
+    total_cases: int
+    reconciled_count: int
+    disagreement_count: int
+    missing_or_incomplete_count: int
+    ready_for_dev_eval_count: int
+    ready_for_held_out_eval_count: int
+    disagreements: list[dict[str, str]] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+def reconcile_blinded_annotations(
+    *,
+    dataset_dir: Path,
+    annotator1_csv: Path,
+    annotator2_csv: Path,
+    annotator3_decisions_csv: Path | None = None,
+) -> ReconciliationReport:
+    """Import genuine blinded dual-annotator sheets, reject single/impersonated labels, and update manifest."""
+    manifest_path = dataset_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest not found: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    def _load_sheet(path: Path) -> dict[str, dict[str, str]]:
+        if not path.is_file():
+            raise FileNotFoundError(f"Annotator sheet not found: {path}")
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        return {str(row["case_id"]).strip(): {k: (v or "").strip() for k, v in row.items()} for row in rows}
+
+    sheet1 = _load_sheet(annotator1_csv)
+    sheet2 = _load_sheet(annotator2_csv)
+    adjudications = _load_sheet(annotator3_decisions_csv) if annotator3_decisions_csv else {}
+
+    valid_outcomes = {o.value for o in ProposedOutcome}
+    images_by_id = {img["image_id"]: img for img in manifest.get("images", [])}
+
+    reconciled_count = 0
+    disagreement_count = 0
+    missing_count = 0
+    ready_dev = 0
+    ready_ho = 0
+    disagreements: list[dict[str, str]] = []
+    errors: list[str] = []
+
+    for case in manifest.get("test_cases", []):
+        cid = case["case_id"]
+        r1 = sheet1.get(cid, {})
+        r2 = sheet2.get(cid, {})
+
+        a1_id = r1.get("annotator_id", "")
+        a2_id = r2.get("annotator_id", "")
+        o1 = r1.get("expected_outcome", "").lower()
+        o2 = r2.get("expected_outcome", "").lower()
+        ev1 = r1.get("supporting_evidence", "")
+        ev2 = r2.get("supporting_evidence", "")
+
+        if not (a1_id and a2_id and o1 in valid_outcomes and o2 in valid_outcomes and ev1 and ev2):
+            missing_count += 1
+            case["expected_outcome"] = None
+            case["annotation_status"] = "pending_annotation"
+            continue
+
+        if a1_id.lower() == a2_id.lower():
+            raise ValueError(
+                f"Case '{cid}' lists the same annotator_id '{a1_id}' for both reviewers; "
+                "independent dual annotation forbids impersonation or duplicate reviewers."
+            )
+
+        rec1 = {
+            "annotator_id": a1_id,
+            "outcome": o1,
+            "supporting_evidence": ev1,
+            "known_visual_limitations": r1.get("known_visual_limitations", ""),
+        }
+        rec2 = {
+            "annotator_id": a2_id,
+            "outcome": o2,
+            "supporting_evidence": ev2,
+            "known_visual_limitations": r2.get("known_visual_limitations", ""),
+        }
+
+        if o1 == o2:
+            final_outcome = o1
+            status = "reconciled"
+            agreement = True
+            decision = "unanimous_dual_agreement"
+            rationale = f"Annotators {a1_id} and {a2_id} independently agreed on '{o1}'."
+        else:
+            adj = adjudications.get(cid, {})
+            adj_out = adj.get("expected_outcome", "").lower()
+            adj_id = adj.get("annotator_id", "")
+            adj_reason = adj.get("supporting_evidence", "")
+            if adj_out in valid_outcomes and adj_id and adj_reason and adj_id not in {a1_id, a2_id}:
+                final_outcome = adj_out
+                status = "reconciled"
+                agreement = False
+                decision = f"adjudicated_by_{adj_id}"
+                rationale = adj_reason
+            else:
+                disagreement_count += 1
+                disagreements.append(
+                    {"case_id": cid, "split": case["split"], "outcome_1": o1, "outcome_2": o2}
+                )
+                case["expected_outcome"] = None
+                case["annotation_status"] = "needs_adjudication"
+                case["annotation"].update(
+                    {
+                        "expected_outcome": None,
+                        "annotation_source": "dual_blinded_disagreement",
+                        "annotator_1": rec1,
+                        "annotator_2": rec2,
+                        "agreement": False,
+                    }
+                )
+                continue
+
+        reconciled_count += 1
+        if case["split"] == "dev":
+            ready_dev += 1
+        else:
+            ready_ho += 1
+
+        ann_payload = {
+            "expected_outcome": final_outcome,
+            "supporting_evidence": ev1 if o1 == final_outcome else ev2,
+            "known_visual_limitations": r1.get("known_visual_limitations") or "Human reviewed.",
+            "annotation_source": "dual_blinded_human_reconciled",
+            "annotator_1": rec1,
+            "annotator_2": rec2,
+            "agreement": agreement,
+            "reconciliation_decision": decision,
+            "reconciliation_rationale": rationale,
+        }
+        case["expected_outcome"] = final_outcome
+        case["annotation_status"] = status
+        case["annotation"] = ann_payload
+
+        for img_id in case.get("evidence_image_ids", []):
+            if img_id in images_by_id:
+                images_by_id[img_id]["expected_outcome"] = final_outcome
+                images_by_id[img_id]["annotation_status"] = status
+                images_by_id[img_id]["annotation"] = ann_payload
+
+    manifest["dataset_status"] = (
+        "evaluation_ready" if missing_count == 0 and disagreement_count == 0 else "partially_annotated"
+    )
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    summary = ReconciliationReport(
+        dataset_dir=str(dataset_dir.resolve()),
+        total_cases=len(manifest.get("test_cases", [])),
+        reconciled_count=reconciled_count,
+        disagreement_count=disagreement_count,
+        missing_or_incomplete_count=missing_count,
+        ready_for_dev_eval_count=ready_dev,
+        ready_for_held_out_eval_count=ready_ho,
+        disagreements=disagreements,
+        errors=errors,
+    )
+    (dataset_dir / "reconciliation_report.json").write_text(
+        summary.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Local private dealership ZIP/CSV intake, mapping, and annotation reconciliation."
+    )
+    parser.add_argument("--zip-path", type=Path, help="Path to private dealership image ZIP archive.")
+    parser.add_argument("--xlsx-path", type=Path, default=None, help="Optional requirements .xlsx path.")
+    parser.add_argument(
+        "--pilot-manifest",
+        type=Path,
+        default=DEFAULT_PILOT_MANIFEST_PATH,
+        help="Path to committed Batch 2 pilot manifest for 75-slot reassessment.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        required=True,
+        help="Private output directory outside any Git worktree.",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Validate and report without writing files.")
+    parser.add_argument("--overwrite", action="store_true", help="Allow overwriting existing output.")
+    parser.add_argument("--subset-target", type=int, default=DEFAULT_SUBSET_TARGET)
+    parser.add_argument("--reconcile", action="store_true", help="Reconcile completed annotator CSVs.")
+    parser.add_argument("--annotator1-csv", type=Path, default=None)
+    parser.add_argument("--annotator2-csv", type=Path, default=None)
+    parser.add_argument("--adjudicator-csv", type=Path, default=None)
+
+    args = parser.parse_args(argv)
+    if args.reconcile:
+        if args.annotator1_csv is None or args.annotator2_csv is None:
+            parser.error("--reconcile requires both --annotator1-csv and --annotator2-csv.")
+        rec = reconcile_blinded_annotations(
+            dataset_dir=args.output_dir,
+            annotator1_csv=args.annotator1_csv,
+            annotator2_csv=args.annotator2_csv,
+            annotator3_decisions_csv=args.adjudicator_csv,
+        )
+        print(rec.model_dump_json(indent=2))
+        return 0
+
+    if args.zip_path is None:
+        parser.error("--zip-path is required unless --reconcile is passed.")
+
+    report = run_mahindra_intake(
+        zip_path=args.zip_path,
+        output_dir=args.output_dir,
+        xlsx_path=args.xlsx_path,
+        pilot_manifest_path=args.pilot_manifest,
+        dry_run=args.dry_run,
+        overwrite=args.overwrite,
+        subset_target=args.subset_target,
+    )
+    print(report.model_dump_json(indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

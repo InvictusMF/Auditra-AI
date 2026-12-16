@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/bounding-region.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python-and-json-transport",
+  "x-notes": "Cross-field invariants: coordinates are finite floats in [0.0, 1.0] within EXIF-oriented image bounds with x_min < x_max and y_min < y_max.",
+  "description": "Normalized top-left bounding box within EXIF-oriented image bounds [0.0, 1.0].",
+  "properties": {
+    "evidence_id": {
+      "minLength": 1,
+      "title": "Evidence Id",
+      "type": "string"
+    },
+    "label": {
+      "maxLength": 80,
+      "minLength": 1,
+      "title": "Label",
+      "type": "string"
+    },
+    "x_min": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "X Min",
+      "type": "number"
+    },
+    "y_min": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Y Min",
+      "type": "number"
+    },
+    "x_max": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "X Max",
+      "type": "number"
+    },
+    "y_max": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Y Max",
+      "type": "number"
+    }
+  },
+  "required": [
+    "evidence_id",
+    "label",
+    "x_min",
+    "y_min",
+    "x_max",
+    "y_max"
+  ],
+  "title": "BoundingRegion",
+  "type": "object"
+}

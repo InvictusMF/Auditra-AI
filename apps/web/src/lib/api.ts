@@ -1327,12 +1327,16 @@ export function uploadDealerEvidenceB2(params: {
   auditId: string;
   ruleId: string;
   file: File;
+  replaceEvidenceId?: string | null;
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<ApiResult<UploadedEvidenceB2Dto>> {
   const formData = new FormData();
   formData.append("file", params.file);
   formData.append("rule_id", params.ruleId);
+  if (params.replaceEvidenceId) {
+    formData.append("replace_evidence_id", params.replaceEvidenceId);
+  }
 
   return requestJson({
     method: "POST",

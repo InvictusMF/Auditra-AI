@@ -93,13 +93,14 @@ from auditra.services.image_validation import (
 from auditra.services.storage import StorageBackend, StorageError
 from auditra.services.vision_boundary import (
     QualityAssessorProtocol,
-    noop_quality_assessor,
+    build_default_quality_assessor,
 )
 from auditra.vision.contracts import (
     ProcessingStatus,
     ProposedFinding,
     ProposedOutcome,
 )
+from auditra.vision.quality import UnreadableImageError
 
 router = APIRouter(prefix="/api/v1/audits", tags=["audits"])
 logger = logging.getLogger(__name__)
@@ -116,11 +117,14 @@ def _as_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def _get_quality_assessor(request: Request) -> QualityAssessorProtocol:
+def _get_quality_assessor(
+    request: Request,
+    settings: Settings,
+) -> QualityAssessorProtocol:
     assessor = getattr(request.app.state, "quality_assessor", None)
     if assessor is not None:
         return assessor
-    return noop_quality_assessor
+    return build_default_quality_assessor(settings)
 
 
 def _require_dealer_context(auth: AuthenticatedContext) -> None:
@@ -991,9 +995,12 @@ def upload_dealer_draft_evidence(
     finally:
         file.file.close()
 
-    assessor = _get_quality_assessor(request)
-    warnings = assessor(validated.image_bytes, validated.media_type)
-    warnings_json = [w.model_dump() for w in warnings]
+    assessor = _get_quality_assessor(request, settings)
+    try:
+        warnings = assessor(validated.image_bytes, validated.media_type)
+    except UnreadableImageError as exc:
+        raise ApiError(status.HTTP_400_BAD_REQUEST, "INVALID_IMAGE", str(exc)) from exc
+    warnings_json = [w.model_dump(mode="json") for w in warnings]
 
     evidence_id = f"ev_{uuid4().hex[:16]}"
     storage_key = f"{evidence_id}{validated.extension}"

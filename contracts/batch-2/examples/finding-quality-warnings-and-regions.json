@@ -1,0 +1,41 @@
+{
+  "finding_id": "fnd_b2_synth_002",
+  "job_id": "job_b2_synth_002",
+  "audit_id": "audit_b2_synth_001",
+  "rule_id": "rule_counter_unobstructed",
+  "submission_id": "sub_b2_synth_002",
+  "submission_version": 2,
+  "evidence_ids": [
+    "evd_b2_synth_002",
+    "evd_b2_synth_003"
+  ],
+  "processing_status": "completed",
+  "proposed_outcome": "fail",
+  "observation": "Cardboard delivery boxes obstruct the customer approach lane in front of the service counter.",
+  "bounding_regions": [
+    {
+      "evidence_id": "evd_b2_synth_002",
+      "label": "Stacked cartons blocking approach",
+      "x_min": 0.18,
+      "y_min": 0.42,
+      "x_max": 0.56,
+      "y_max": 0.88
+    }
+  ],
+  "quality_warnings": [
+    {
+      "code": "too_dark",
+      "severity": "warning",
+      "guidance": "Retake the photograph with better lighting."
+    },
+    {
+      "code": "blurry",
+      "severity": "warning",
+      "guidance": "Hold the camera steady."
+    }
+  ],
+  "advisory_only": true,
+  "model_name": "gemini-2.5-flash",
+  "prompt_version": "b2-v1.0",
+  "completed_at": "2026-12-15T12:04:15Z"
+}

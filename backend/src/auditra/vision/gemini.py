@@ -7,8 +7,9 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
 import logging
+import re
 import time
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from google import genai
@@ -30,6 +31,7 @@ from auditra.vision.contracts import (
     ProposedFindingV2,
     ProposedOutcome,
     QualityWarning,
+    TokenUsage,
 )
 from auditra.vision.prompts import (
     UnsupportedPromptVersionError,
@@ -71,6 +73,10 @@ class _GeminiBoundingRegionPayload(BaseModel):
     y_min: float
     x_max: float
     y_max: float
+    object_present: bool | None = None
+    visibility: Literal[
+        "visible", "absent", "ambiguous", "insufficient_evidence"
+    ] | None = None
 
 
 class _GeminiMultiRulePayload(BaseModel):
@@ -80,6 +86,13 @@ class _GeminiMultiRulePayload(BaseModel):
     observation: str = Field(min_length=1, max_length=MAX_OBSERVATION_LENGTH)
     evidence_ids: list[str] = Field(default_factory=list)
     bounding_regions: list[_GeminiBoundingRegionPayload] = Field(default_factory=list)
+    target_visibility: Literal[
+        "visible_compliant",
+        "visible_violation",
+        "absent",
+        "ambiguous",
+        "insufficient_evidence",
+    ] | None = None
 
 
 class InteractionsResourceProtocol(Protocol):
@@ -94,6 +107,345 @@ class GenAIClientProtocol(Protocol):
     """Minimal protocol satisfied by `google.genai.Client` and test doubles."""
 
     interactions: InteractionsResourceProtocol
+
+
+_NON_VISIBLE_VISIBILITY_STATES = frozenset(
+    {
+        "absent",
+        "missing",
+        "not_visible",
+        "not_present",
+        "cropped_out",
+        "ambiguous",
+        "insufficient_evidence",
+    }
+)
+
+_SUPPRESSED_TARGET_VISIBILITY_STATES = frozenset(
+    {"absent", "missing", "ambiguous", "insufficient_evidence"}
+)
+
+_ABSENCE_LABEL_RE = re.compile(
+    r"(?:^|\b)(?:missing|absent|not visible|not present|no signage|no promo(?:tional)?|"
+    r"no material|no collateral|empty (?:wall|zone|shelf|counter|area|display|space)|"
+    r"blank wall|cropped(?: out)?|out of frame|off camera|unverified|"
+    r"insufficient(?: evidence)?|ambiguous (?:target|object|signage|view|item))(?:\b|$)"
+)
+
+_CLAUSE_SPLIT_RE = re.compile(
+    r"[.;,\n]+|\b(?:while|whereas|but|however|although|yet)\b|\s+and\s+",
+    re.IGNORECASE,
+)
+
+_ABSENCE_CLAUSE_RE = re.compile(
+    r"\b(?:absent|missing|not\s+present|not\s+visible|not\s+displayed|not\s+shown|"
+    r"not\s+installed|not\s+found|unseen|unavailable|cropped\s+out|out\s+of\s+frame|"
+    r"off\s+camera|omitted|lacking|nowhere\s+to\s+be\s+seen|cannot\s+be\s+seen)\b|"
+    r"\b(?:no|zero|without(?:\s+any)?)\s+[a-z0-9\s_-]{1,40}\s+"
+    r"(?:is|are|was|were|appears?|visible|present|installed|displayed|found|shown|seen|on\s+the|in\s+the)\b|"
+    r"\b(?:is|are)\s+(?:completely\s+|totally\s+|entirely\s+)?(?:empty|blank|bare)\b|"
+    r"\b(?:empty|blank|bare)\s+(?:wall|shelf|shelves|counter|zone|display|space|area)\b",
+    re.IGNORECASE,
+)
+
+_AMBIGUOUS_CLAUSE_RE = re.compile(
+    r"\b(?:ambiguous|unclear|indistinct|inconclusive|cannot\s+confirm|cannot\s+determine|"
+    r"cannot\s+(?:be\s+)?verif(?:y|ied)|hard\s+to\s+tell|requires\s+human)\b",
+    re.IGNORECASE,
+)
+
+_VISIBLE_DEFECT_CLAUSE_RE = re.compile(
+    r"\b(?:block(?:s|ed|ing)?|obstruct(?:s|ed|ing)?|stack(?:s|ed|ing)?|pile(?:d|s)?|"
+    r"torn|ripped|damaged|broken|cracked|fallen|toppled|tipped|leaning|tangled|messy|"
+    r"disheveled|crowded|clutter(?:ed)?|spill(?:ed|s)?|stain(?:s|ed)?|debris|trash|"
+    r"litter|dust(?:y)?|dirty|mismatched|misaligned|differs|does\s+not\s+match|"
+    r"incorrect|outdated|wrong|crooked|peeling|faded|lying|resting|standing|"
+    r"visibly\s+(?:installed|present))\b",
+    re.IGNORECASE,
+)
+
+_STOPWORD_TOKENS = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "of",
+        "on",
+        "in",
+        "for",
+        "with",
+        "to",
+        "from",
+        "by",
+        "at",
+        "is",
+        "are",
+        "was",
+        "were",
+        "visible",
+        "required",
+        "object",
+        "item",
+        "target",
+        "zone",
+        "area",
+    }
+)
+
+
+def _stem_token(token: str) -> str:
+    if token.endswith("ies") and len(token) > 4:
+        return token[:-3] + "y"
+    if token.endswith("es") and len(token) > 4 and not token.endswith("ses"):
+        return token[:-2]
+    if token.endswith("s") and len(token) > 3 and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
+def _content_tokens(text: str) -> set[str]:
+    normalized = re.sub(r"[^a-z0-9]+", " ", text.lower())
+    return {
+        _stem_token(tok)
+        for tok in normalized.split()
+        if len(tok) > 2 and tok not in _STOPWORD_TOKENS
+    }
+
+
+def _is_non_visible_region_label(label: str) -> bool:
+    normalized = re.sub(r"[-_]+", " ", label.lower()).strip()
+    return bool(_ABSENCE_LABEL_RE.search(normalized))
+
+
+def _is_region_suppressed_by_observation(
+    *,
+    label: str,
+    observation: str,
+    proposed_outcome: ProposedOutcome,
+) -> bool:
+    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(observation) if c.strip()]
+    absence_clauses = [c for c in clauses if _ABSENCE_CLAUSE_RE.search(c)]
+    visible_defect_clauses = [
+        c
+        for c in clauses
+        if not _ABSENCE_CLAUSE_RE.search(c) and _VISIBLE_DEFECT_CLAUSE_RE.search(c)
+    ]
+
+    label_tokens = _content_tokens(label)
+    if absence_clauses:
+        for clause in absence_clauses:
+            clause_tokens = _content_tokens(clause)
+            if label_tokens & clause_tokens:
+                # Only suppress if a visible-defect clause does not affirm this label as visible.
+                affirmed_visible = any(
+                    label_tokens & _content_tokens(vclause)
+                    for vclause in visible_defect_clauses
+                )
+                if not affirmed_visible:
+                    return True
+        if not visible_defect_clauses and proposed_outcome != ProposedOutcome.PASS:
+            return True
+
+    if proposed_outcome == ProposedOutcome.NEEDS_REVIEW:
+        ambiguous_clauses = [
+            c
+            for c in clauses
+            if _AMBIGUOUS_CLAUSE_RE.search(c) and not _VISIBLE_DEFECT_CLAUSE_RE.search(c)
+        ]
+        if ambiguous_clauses:
+            for clause in ambiguous_clauses:
+                if label_tokens & _content_tokens(clause):
+                    return True
+
+    return False
+
+
+def filter_valid_bounding_regions(
+    raw_regions: Sequence[Any],
+    *,
+    proposed_outcome: ProposedOutcome,
+    observation: str,
+    target_visibility: str | None = None,
+    job_id: str | None = None,
+    rule_id: str | None = None,
+) -> list[BoundingRegion]:
+    """Validate region geometry and suppress fabricated absent/unverified regions."""
+    normalized_target_vis = (
+        target_visibility.strip().lower()
+        if isinstance(target_visibility, str) and target_visibility.strip()
+        else None
+    )
+    valid_regions: list[BoundingRegion] = []
+
+    for region_item in raw_regions:
+        raw_object_present = (
+            region_item.get("object_present")
+            if isinstance(region_item, dict)
+            else getattr(region_item, "object_present", None)
+        )
+        raw_visibility = (
+            region_item.get("visibility")
+            if isinstance(region_item, dict)
+            else getattr(region_item, "visibility", None)
+        )
+        normalized_visibility = (
+            raw_visibility.strip().lower()
+            if isinstance(raw_visibility, str) and raw_visibility.strip()
+            else None
+        )
+
+        try:
+            region = BoundingRegion.model_validate(region_item, from_attributes=True)
+        except ValidationError:
+            logger.warning(
+                "Dropped invalid bounding region geometry for job_id=%s rule_id=%s",
+                job_id,
+                rule_id,
+            )
+            continue
+
+        suppress_reason: str | None = None
+        if raw_object_present is False:
+            suppress_reason = "object_present=false"
+        elif normalized_visibility in _NON_VISIBLE_VISIBILITY_STATES:
+            suppress_reason = f"visibility={normalized_visibility}"
+        elif _is_non_visible_region_label(region.label):
+            suppress_reason = "absent_or_unverified_label"
+        elif proposed_outcome == ProposedOutcome.INSUFFICIENT_EVIDENCE:
+            suppress_reason = "insufficient_evidence_outcome"
+        elif normalized_target_vis in _SUPPRESSED_TARGET_VISIBILITY_STATES and not (
+            raw_object_present is True and normalized_visibility == "visible"
+        ):
+            suppress_reason = f"target_visibility={normalized_target_vis}"
+        elif not (
+            raw_object_present is True
+            and normalized_visibility == "visible"
+            and normalized_target_vis in {"visible_violation", "visible_compliant"}
+        ) and _is_region_suppressed_by_observation(
+            label=region.label,
+            observation=observation,
+            proposed_outcome=proposed_outcome,
+        ):
+            suppress_reason = "absent_or_ambiguous_observation"
+
+        if suppress_reason is not None:
+            logger.warning(
+                "Suppressed non-visible bounding region (%s) for job_id=%s rule_id=%s",
+                suppress_reason,
+                job_id,
+                rule_id,
+            )
+            continue
+
+        valid_regions.append(region)
+
+    return valid_regions
+
+
+def _read_usage_field(raw_usage: Any, keys: tuple[str, ...]) -> Any:
+    if isinstance(raw_usage, dict):
+        for key in keys:
+            if key in raw_usage and raw_usage[key] is not None:
+                return raw_usage[key]
+        return None
+    for key in keys:
+        val = getattr(raw_usage, key, None)
+        if val is not None:
+            return val
+    return None
+
+
+def _coerce_optional_token_int(value: Any) -> tuple[int | None, bool]:
+    if value is None:
+        return None, True
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None, False
+    return value, True
+
+
+def _coerce_optional_cost_float(value: Any) -> tuple[float | None, bool]:
+    if value is None:
+        return None, True
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None, False
+    numeric = float(value)
+    if numeric < 0.0 or numeric != numeric or numeric in (float("inf"), float("-inf")):
+        return None, False
+    return numeric, True
+
+
+def extract_interaction_token_usage(
+    interaction: Any,
+    *,
+    job_id: str | None = None,
+    rule_id: str | None = None,
+) -> TokenUsage | None:
+    """Safely extract optional token telemetry from a Gemini SDK interaction response.
+
+    Supports Interactions API `interaction.usage` (`total_input_tokens`,
+    `total_output_tokens`, `total_tokens`) as well as generateContent-style
+    `usage_metadata` / dictionary shapes without inventing zero counts.
+    """
+    raw_usage = getattr(interaction, "usage", None)
+    if raw_usage is None:
+        raw_usage = getattr(interaction, "usage_metadata", None)
+    if raw_usage is None:
+        return None
+
+    if isinstance(raw_usage, (str, bytes, list, tuple, set, int, float, bool)):
+        logger.warning(
+            "Ignored unexpected SDK usage metadata type for job_id=%s rule_id=%s",
+            job_id,
+            rule_id,
+        )
+        return None
+
+    raw_in = _read_usage_field(
+        raw_usage,
+        ("total_input_tokens", "input_token_count", "input_tokens", "prompt_token_count"),
+    )
+    raw_out = _read_usage_field(
+        raw_usage,
+        (
+            "total_output_tokens",
+            "output_token_count",
+            "output_tokens",
+            "candidates_token_count",
+            "response_token_count",
+        ),
+    )
+    raw_tot = _read_usage_field(raw_usage, ("total_tokens", "total_token_count"))
+    raw_cost = _read_usage_field(raw_usage, ("cost_usd", "estimated_cost_usd"))
+
+    in_tok, in_ok = _coerce_optional_token_int(raw_in)
+    out_tok, out_ok = _coerce_optional_token_int(raw_out)
+    tot_tok, tot_ok = _coerce_optional_token_int(raw_tot)
+    cost_usd, cost_ok = _coerce_optional_cost_float(raw_cost)
+
+    if not (in_ok and out_ok and tot_ok and cost_ok):
+        logger.warning(
+            "Ignored invalid SDK usage metadata field(s) for job_id=%s rule_id=%s",
+            job_id,
+            rule_id,
+        )
+
+    if in_tok is None and out_tok is None and tot_tok is None and cost_usd is None:
+        return None
+
+    try:
+        return TokenUsage(
+            input_token_count=in_tok,
+            output_token_count=out_tok,
+            total_token_count=tot_tok,
+            cost_usd=cost_usd,
+        )
+    except ValidationError:
+        logger.warning(
+            "Ignored inconsistent SDK token usage totals for job_id=%s rule_id=%s",
+            job_id,
+            rule_id,
+        )
+        return None
 
 
 def _new_finding_id() -> str:
@@ -198,7 +550,10 @@ class GeminiVisionAnalyzer:
             return None
         self._client = genai.Client(
             api_key=self._api_key,
-            http_options={"timeout": int(self._timeout_seconds * 1000)},
+            http_options={
+                "timeout": int(self._timeout_seconds * 1000),
+                "retry_options": {"attempts": 1},
+            },
         )
         return self._client
 
@@ -514,6 +869,7 @@ class GeminiVisionAnalyzer:
         error_code: str | None = None,
         retryable: bool = False,
         started_at: float | None = None,
+        token_usage: TokenUsage | None = None,
     ) -> AnalysisJobResult:
         latency_ms = (
             max(0, int((time.monotonic() - started_at) * 1000))
@@ -547,6 +903,7 @@ class GeminiVisionAnalyzer:
             error_code=error_code,
             retryable=retryable,
             latency_ms=latency_ms,
+            token_usage=token_usage,
         )
 
     def _parse_multirule_response(
@@ -558,6 +915,11 @@ class GeminiVisionAnalyzer:
         quality_warnings: Sequence[QualityWarning],
         started_at: float,
     ) -> AnalysisJobResult:
+        token_usage = extract_interaction_token_usage(
+            interaction,
+            job_id=job.job_id,
+            rule_id=job.rule_id,
+        )
         interaction_status = getattr(interaction, "status", None)
         if interaction_status in {"failed", "cancelled"}:
             return self._build_v2_result(
@@ -571,6 +933,7 @@ class GeminiVisionAnalyzer:
                 error_code="service_unavailable",
                 retryable=True,
                 started_at=started_at,
+                token_usage=token_usage,
             )
 
         raw_text = getattr(interaction, "output_text", None)
@@ -586,6 +949,7 @@ class GeminiVisionAnalyzer:
                 error_code="empty_output",
                 retryable=False,
                 started_at=started_at,
+                token_usage=token_usage,
             )
 
         cleaned_json = _strip_markdown_fences(raw_text)
@@ -603,6 +967,7 @@ class GeminiVisionAnalyzer:
                 error_code="malformed_json",
                 retryable=False,
                 started_at=started_at,
+                token_usage=token_usage,
             )
 
         if not isinstance(decoded, dict):
@@ -617,6 +982,7 @@ class GeminiVisionAnalyzer:
                 error_code="malformed_json",
                 retryable=False,
                 started_at=started_at,
+                token_usage=token_usage,
             )
 
         authorized_ids = {item.evidence_id for item in job.evidence_items}
@@ -636,6 +1002,7 @@ class GeminiVisionAnalyzer:
                     error_code="schema_validation_failed",
                     retryable=False,
                     started_at=started_at,
+                    token_usage=token_usage,
                 )
             for ev_id in raw_evidence_ids:
                 if ev_id not in authorized_ids:
@@ -650,6 +1017,7 @@ class GeminiVisionAnalyzer:
                         error_code="invalid_evidence_ref",
                         retryable=False,
                         started_at=started_at,
+                        token_usage=token_usage,
                     )
 
         raw_regions = decoded.get("bounding_regions")
@@ -665,6 +1033,7 @@ class GeminiVisionAnalyzer:
                 error_code="schema_validation_failed",
                 retryable=False,
                 started_at=started_at,
+                token_usage=token_usage,
             )
 
         for region_item in raw_regions or []:
@@ -682,6 +1051,7 @@ class GeminiVisionAnalyzer:
                         error_code="invalid_evidence_ref",
                         retryable=False,
                         started_at=started_at,
+                        token_usage=token_usage,
                     )
 
         raw_observation = decoded.get("observation")
@@ -697,6 +1067,7 @@ class GeminiVisionAnalyzer:
                 error_code="schema_validation_failed",
                 retryable=False,
                 started_at=started_at,
+                token_usage=token_usage,
             )
 
         try:
@@ -713,6 +1084,7 @@ class GeminiVisionAnalyzer:
                 error_code="schema_validation_failed",
                 retryable=False,
                 started_at=started_at,
+                token_usage=token_usage,
             )
 
         if raw_evidence_ids:
@@ -720,20 +1092,22 @@ class GeminiVisionAnalyzer:
         else:
             deduped_ids = [item.evidence_id for item in job.evidence_items]
 
-        valid_regions: list[BoundingRegion] = []
-        for region_item in raw_regions or []:
-            try:
-                region = BoundingRegion.model_validate(region_item)
-            except ValidationError:
-                logger.warning(
-                    "Dropped invalid bounding region for job_id=%s rule_id=%s",
-                    job.job_id,
-                    job.rule_id,
-                )
-                continue
+        raw_target_visibility = decoded.get("target_visibility")
+        validated_target_visibility: str | None = None
+        if raw_target_visibility is not None and isinstance(raw_target_visibility, str):
+            validated_target_visibility = raw_target_visibility
+
+        valid_regions = filter_valid_bounding_regions(
+            raw_regions or [],
+            proposed_outcome=validated_outcome,
+            observation=raw_observation,
+            target_visibility=validated_target_visibility,
+            job_id=job.job_id,
+            rule_id=job.rule_id,
+        )
+        for region in valid_regions:
             if region.evidence_id not in deduped_ids:
                 deduped_ids.append(region.evidence_id)
-            valid_regions.append(region)
 
         return self._build_v2_result(
             job,
@@ -748,6 +1122,7 @@ class GeminiVisionAnalyzer:
             error_code=None,
             retryable=False,
             started_at=started_at,
+            token_usage=token_usage,
         )
 
     def analyze_multirule(
@@ -842,6 +1217,7 @@ class GeminiVisionAnalyzer:
                 input=built.input_parts,
                 store=False,
                 timeout=float(self._timeout_seconds),
+                automatic_continuation=False,
                 response_format={
                     "type": "text",
                     "mime_type": "application/json",

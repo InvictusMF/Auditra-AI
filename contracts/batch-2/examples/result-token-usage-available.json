@@ -1,0 +1,31 @@
+{
+  "finding": {
+    "finding_id": "fnd_b2_synth_007",
+    "job_id": "job_b2_synth_007",
+    "audit_id": "audit_b2_synth_001",
+    "rule_id": "rule_reference_display_match",
+    "submission_id": "sub_b2_synth_001",
+    "submission_version": 1,
+    "evidence_ids": [
+      "evd_b2_synth_008"
+    ],
+    "processing_status": "completed",
+    "proposed_outcome": "insufficient_evidence",
+    "observation": "The photograph is cropped at shoulder height and does not show the lower display stand needed to compare against the reference layout.",
+    "bounding_regions": [],
+    "quality_warnings": [],
+    "advisory_only": true,
+    "model_name": "gemini-2.5-flash",
+    "prompt_version": "b2-v1.0",
+    "completed_at": "2026-12-15T12:10:00Z"
+  },
+  "error_code": null,
+  "retryable": false,
+  "latency_ms": 1315,
+  "token_usage": {
+    "input_token_count": 2140,
+    "output_token_count": 112,
+    "total_token_count": 2252,
+    "cost_usd": null
+  }
+}
