@@ -25,20 +25,20 @@ from auditra.models import (
 )
 from auditra.services.storage import StorageBackend, StorageError
 from auditra.services.vision_boundary import (
+    MultiRuleJobAnalyzerProtocol,
+    build_default_vision_service,
+)
+from auditra.vision.contracts import (
+    AllowedMediaType,
     AnalysisJobInput,
     AnalysisJobResult,
     BoundingRegion,
     EvidenceInput,
-    MultiRuleJobAnalyzerProtocol,
+    ProcessingStatus,
     ProposedFindingV2,
+    ProposedOutcome,
     QualityWarning,
     ReferenceImageInput,
-    UnavailableVisionJobAnalyzer,
-)
-from auditra.vision.contracts import (
-    AllowedMediaType,
-    ProcessingStatus,
-    ProposedOutcome,
 )
 
 logger = logging.getLogger(__name__)
@@ -237,6 +237,15 @@ def _upsert_terminal_finding(
     session.add(finding)
 
 
+class _JobPreparationError(Exception):
+    """Classified failure raised while assembling authorized job inputs."""
+
+    def __init__(self, error_code: str, observation: str) -> None:
+        super().__init__(observation)
+        self.error_code = error_code
+        self.observation = observation
+
+
 def _build_job_input(
     session: Session,
     *,
@@ -246,7 +255,10 @@ def _build_job_input(
 ) -> tuple[AnalysisJobInput, list[str], list[dict[str, object]]]:
     audit_rule = session.get(AuditRule, (claimed.audit_id, claimed.rule_id))
     if audit_rule is None:
-        raise ValueError("Frozen audit rule snapshot is missing.")
+        raise _JobPreparationError(
+            "internal_error",
+            "Frozen audit rule snapshot is missing; manual review required.",
+        )
 
     manifest_rows = (
         session.execute(
@@ -268,13 +280,19 @@ def _build_job_input(
         .all()
     )
     if not manifest_rows:
-        raise ValueError("No authorized evidence found in submission manifest for rule.")
+        raise _JobPreparationError(
+            "internal_error",
+            "No authorized evidence found in submission manifest for this rule.",
+        )
 
     evidence_inputs: list[EvidenceInput] = []
     collected_warnings: list[dict[str, object]] = []
     for ev in manifest_rows:
         if ev.media_type not in _ALLOWED_MEDIA_TYPES:
-            raise ValueError(f"Unsupported evidence media type: {ev.media_type}")
+            raise _JobPreparationError(
+                "invalid_image",
+                f"Unsupported evidence media type: {ev.media_type}.",
+            )
         raw_bytes = storage.get_bytes(ev.storage_key, expected_sha256=ev.sha256_hex)
         if len(raw_bytes) != ev.byte_size:
             raise StorageError("Stored evidence byte size mismatch.")
@@ -294,34 +312,57 @@ def _build_job_input(
     if audit_rule.reference_image_id_snapshot:
         ref_row = session.get(ReferenceImage, audit_rule.reference_image_id_snapshot)
         if ref_row is None:
-            raise ValueError("Required reference image record is missing.")
+            if audit_rule.reference_image_required_snapshot:
+                raise _JobPreparationError(
+                    "missing_reference_image",
+                    "Required approved reference image record is missing.",
+                )
+            raise _JobPreparationError(
+                "internal_error",
+                "Referenced approved image record could not be located.",
+            )
         if ref_row.media_type not in _ALLOWED_REF_MEDIA_TYPES:
-            raise ValueError("Unsupported reference image media type.")
+            raise _JobPreparationError(
+                "invalid_image",
+                "Unsupported reference image media type.",
+            )
         ref_bytes = storage.get_bytes(ref_row.storage_key, expected_sha256=ref_row.sha256_hex)
+        if len(ref_bytes) != ref_row.byte_size:
+            raise StorageError("Stored reference image byte size mismatch.")
         ref_input = ReferenceImageInput(
             reference_image_id=ref_row.reference_image_id,
             image_bytes=ref_bytes,
             media_type=ref_row.media_type,  # type: ignore[arg-type]
         )
     elif audit_rule.reference_image_required_snapshot:
-        raise ValueError("Required reference image is missing from frozen rule snapshot.")
+        raise _JobPreparationError(
+            "missing_reference_image",
+            "Rule requires an approved reference image for comparison, but none is attached.",
+        )
 
-    job_input = AnalysisJobInput(
-        job_id=claimed.job_id,
-        audit_id=claimed.audit_id,
-        submission_id=claimed.submission_id,
-        submission_version=claimed.submission_version,
-        rule_id=claimed.rule_id,
-        rule_version=audit_rule.checklist_version,
-        rule_category=audit_rule.category_snapshot or "store_operations",
-        rule_criterion=audit_rule.criterion_snapshot,
-        required_view=audit_rule.required_view_snapshot,
-        na_eligible=audit_rule.na_eligible_snapshot,
-        evidence_items=evidence_inputs,
-        reference_image=ref_input,
-        prompt_version=settings.gemini_prompt_version,
-        model_name=settings.gemini_model,
-    )
+    try:
+        job_input = AnalysisJobInput(
+            job_id=claimed.job_id,
+            audit_id=claimed.audit_id,
+            submission_id=claimed.submission_id,
+            submission_version=claimed.submission_version,
+            rule_id=claimed.rule_id,
+            rule_version=audit_rule.checklist_version,
+            rule_category=audit_rule.category_snapshot or "store_operations",
+            rule_criterion=audit_rule.criterion_snapshot,
+            required_view=audit_rule.required_view_snapshot,
+            na_eligible=audit_rule.na_eligible_snapshot,
+            evidence_items=evidence_inputs,
+            reference_image=ref_input,
+            reference_image_required=audit_rule.reference_image_required_snapshot,
+            prompt_version=settings.gemini_prompt_version,
+            model_name=settings.gemini_model,
+        )
+    except ValidationError as exc:
+        raise _JobPreparationError(
+            "internal_error",
+            "Frozen analysis job input failed schema validation.",
+        ) from exc
     return job_input, [item.evidence_id for item in evidence_inputs], collected_warnings
 
 
@@ -331,8 +372,21 @@ def _validate_job_result(
     claimed: ClaimedBatch2Job,
     authorized_evidence_ids: set[str],
     upload_warnings: list[dict[str, object]],
-) -> tuple[ProcessingStatus, ProposedOutcome | None, str, list[dict[str, object]], list[dict[str, object]], str | None, str | None, str | None, str | None, bool]:
+) -> tuple[
+    ProcessingStatus,
+    ProposedOutcome | None,
+    str,
+    list[str],
+    list[dict[str, object]],
+    list[dict[str, object]],
+    str | None,
+    str | None,
+    str | None,
+    str | None,
+    bool,
+]:
     """Validate analyzer result against submission/rule ownership, bounds, and retry taxonomy."""
+    fallback_ev_ids = sorted(authorized_evidence_ids)
     if not isinstance(raw_result, AnalysisJobResult):
         try:
             parsed = AnalysisJobResult.model_validate(raw_result)
@@ -341,6 +395,7 @@ def _validate_job_result(
                 ProcessingStatus.FAILED,
                 None,
                 "Vision analyzer returned an invalid result payload.",
+                fallback_ev_ids,
                 [],
                 upload_warnings,
                 None,
@@ -365,6 +420,7 @@ def _validate_job_result(
             ProcessingStatus.FAILED,
             None,
             "Vision analyzer returned mismatched job or submission identifiers.",
+            fallback_ev_ids,
             [],
             upload_warnings,
             finding.model_name,
@@ -380,6 +436,7 @@ def _validate_job_result(
             ProcessingStatus.FAILED,
             None,
             "Vision analyzer referenced unauthorized evidence identifiers.",
+            fallback_ev_ids,
             [],
             upload_warnings,
             finding.model_name,
@@ -388,13 +445,13 @@ def _validate_job_result(
             "invalid_evidence_ref",
             False,
         )
-    final_ev_ids = returned_ev_ids or sorted(authorized_evidence_ids)
+    final_ev_ids = list(dict.fromkeys(returned_ev_ids)) if returned_ev_ids else fallback_ev_ids
 
     # Filter bounding regions strictly against authorized evidence IDs & normalized bounds.
     valid_regions: list[dict[str, object]] = []
     for reg in finding.bounding_regions:
         if isinstance(reg, BoundingRegion) and reg.evidence_id in authorized_evidence_ids:
-            valid_regions.append(reg.model_dump())
+            valid_regions.append(reg.model_dump(mode="json"))
 
     # Merge quality warnings without duplicating identical codes+guidance.
     seen_warnings: set[tuple[str, str]] = set()
@@ -410,13 +467,14 @@ def _validate_job_result(
             key = (str(qw.code), qw.guidance)
             if key not in seen_warnings:
                 seen_warnings.add(key)
-                merged_warnings.append(qw.model_dump())
+                merged_warnings.append(qw.model_dump(mode="json"))
 
     if finding.processing_status in {ProcessingStatus.PENDING, ProcessingStatus.PROCESSING}:
         return (
             ProcessingStatus.FAILED,
             None,
             "Vision analyzer returned a non-terminal status.",
+            final_ev_ids,
             [],
             merged_warnings,
             finding.model_name,
@@ -436,6 +494,7 @@ def _validate_job_result(
             ProcessingStatus.FAILED,
             None,
             "Completed analysis omitted proposed_outcome.",
+            final_ev_ids,
             [],
             merged_warnings,
             finding.model_name,
@@ -458,6 +517,7 @@ def _validate_job_result(
             finding.observation,
             "Vision analysis concluded.",
         ),
+        final_ev_ids,
         valid_regions,
         merged_warnings,
         finding.model_name,
@@ -488,6 +548,28 @@ def execute_claimed_job(
                 storage=storage,
                 settings=settings,
             )
+    except _JobPreparationError as exc:
+        logger.warning(
+            "Failed to prepare job %s (%s)",
+            claimed.job_id,
+            exc.error_code,
+        )
+        return _persist_fenced_result(
+            session_factory,
+            claimed=claimed,
+            status_val=ProcessingStatus.FAILED,
+            outcome=None,
+            observation=exc.observation,
+            evidence_ids=authorized_ev_ids,
+            bounding_regions=[],
+            quality_warnings=upload_warnings,
+            model_name=settings.gemini_model,
+            prompt_version=settings.gemini_prompt_version,
+            provider_finding_id=None,
+            error_code=exc.error_code,
+            retryable=False,
+            settings=settings,
+        )
     except (StorageError, ValueError) as exc:
         logger.warning("Failed to prepare job %s (%s)", claimed.job_id, type(exc).__name__)
         return _persist_fenced_result(
@@ -502,7 +584,7 @@ def execute_claimed_job(
             model_name=settings.gemini_model,
             prompt_version=settings.gemini_prompt_version,
             provider_finding_id=None,
-            error_code="invalid_image" if isinstance(exc, StorageError) else "missing_reference_image",
+            error_code="invalid_image" if isinstance(exc, StorageError) else "internal_error",
             retryable=False,
             settings=settings,
         )
@@ -532,6 +614,7 @@ def execute_claimed_job(
         proc_status,
         outcome,
         observation,
+        final_ev_ids,
         regions,
         merged_warnings,
         model_name,
@@ -552,7 +635,7 @@ def execute_claimed_job(
         status_val=proc_status,
         outcome=outcome,
         observation=observation,
-        evidence_ids=authorized_ev_ids,
+        evidence_ids=final_ev_ids,
         bounding_regions=regions,
         quality_warnings=merged_warnings,
         model_name=model_name,
@@ -667,7 +750,10 @@ def process_one_job(
     claimed = claim_next_job(session_factory, lease_seconds=settings.worker_lease_seconds)
     if claimed is None:
         return None
-    resolved_analyzer = analyzer or UnavailableVisionJobAnalyzer()
+    resolved_analyzer = analyzer or build_default_vision_service(
+        settings,
+        reuse_client=False,
+    )
     return execute_claimed_job(
         session_factory,
         claimed,

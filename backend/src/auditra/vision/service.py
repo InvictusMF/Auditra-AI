@@ -198,7 +198,7 @@ class VisionAnalysisService:
         analyzer: MultiRuleAnalyzerProtocol | None = None,
         analyzer_factory: AnalyzerFactory | None = None,
         quality_assessor: QualityAssessor | None = None,
-        max_image_pixels: int = DEFAULT_MAX_IMAGE_PIXELS,
+        max_image_pixels: int | None = None,
     ) -> None:
         if analyzer is not None and analyzer_factory is not None:
             raise ValueError("Provide either analyzer or analyzer_factory, not both.")
@@ -206,7 +206,15 @@ class VisionAnalysisService:
         self._analyzer = analyzer
         self._analyzer_factory = analyzer_factory
         self._quality_assessor = quality_assessor
-        self._max_image_pixels = max_image_pixels
+        self._max_image_pixels = (
+            max_image_pixels
+            if max_image_pixels is not None
+            else (
+                settings.max_image_pixels
+                if settings is not None
+                else DEFAULT_MAX_IMAGE_PIXELS
+            )
+        )
 
     def _resolve_settings(self) -> Settings:
         return self._settings if self._settings is not None else get_settings()

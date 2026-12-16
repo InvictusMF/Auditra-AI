@@ -550,7 +550,10 @@ class GeminiVisionAnalyzer:
             return None
         self._client = genai.Client(
             api_key=self._api_key,
-            http_options={"timeout": int(self._timeout_seconds * 1000)},
+            http_options={
+                "timeout": int(self._timeout_seconds * 1000),
+                "retry_options": {"attempts": 1},
+            },
         )
         return self._client
 
@@ -1214,6 +1217,7 @@ class GeminiVisionAnalyzer:
                 input=built.input_parts,
                 store=False,
                 timeout=float(self._timeout_seconds),
+                automatic_continuation=False,
                 response_format={
                     "type": "text",
                     "mime_type": "application/json",
