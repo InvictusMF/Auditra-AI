@@ -1179,9 +1179,26 @@ class AnnotationValidationReport(BaseModel):
     duplicate_case_ids: list[str] = Field(default_factory=list)
     unknown_case_ids: list[str] = Field(default_factory=list)
     distinct_annotator_ids: list[str] = Field(default_factory=list)
+    missing_field_counts: dict[str, int] = Field(default_factory=dict)
     errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     is_valid: bool
+
+
+class SingleReviewerGroundTruthReport(BaseModel):
+    """Summary of applying single-reviewer annotations into provisional artifacts without bypassing held-out dual-review."""
+
+    dataset_dir: str
+    annotator_id: str
+    total_cases: int
+    annotated_dev_count: int
+    provisional_held_out_count: int
+    unannotated_count: int
+    outcome_counts_by_split: dict[str, dict[str, int]] = Field(default_factory=dict)
+    missing_field_counts: dict[str, int] = Field(default_factory=dict)
+    manifest_path: str
+    provisional_json_path: str
+    provisional_csv_path: str
 
 
 class AnnotationAgreementReport(BaseModel):
@@ -1251,6 +1268,7 @@ def validate_annotator_submission(
     unknown_cases: list[str] = []
     annotator_ids: set[str] = set()
     valid_rows = 0
+    missing_counts: Counter[str] = Counter()
 
     for idx, row in enumerate(rows, start=1):
         cid = row.get("case_id", "")
@@ -1298,17 +1316,34 @@ def validate_annotator_submission(
         outcome = row.get("expected_outcome", "").lower()
         ev = row.get("supporting_evidence", "")
         lims = row.get("known_visual_limitations", "")
+        vis = row.get("target_visibility", "")
+        qobs = row.get("quality_observations", "")
+        att = row.get("reviewer_attestation", "")
 
         if ann_id:
             annotator_ids.add(ann_id)
+        if not lims:
+            missing_counts["known_visual_limitations"] += 1
+        if "target_visibility" in fieldnames and not vis:
+            missing_counts["target_visibility"] += 1
+        if "quality_observations" in fieldnames and not qobs:
+            missing_counts["quality_observations"] += 1
+        if "reviewer_attestation" in fieldnames and not att:
+            missing_counts["reviewer_attestation"] += 1
+        if ev and len(ev) < 10:
+            missing_counts["brief_or_minimal_supporting_evidence"] += 1
+
         if require_complete:
             if not ann_id:
+                missing_counts["annotator_id"] += 1
                 errors.append(f"Case '{cid}': missing annotator_id.")
             if outcome not in valid_outcomes:
+                missing_counts["expected_outcome"] += 1
                 errors.append(
                     f"Case '{cid}': invalid or missing expected_outcome '{row.get('expected_outcome', '')}'."
                 )
             if not ev:
+                missing_counts["supporting_evidence"] += 1
                 errors.append(f"Case '{cid}': supporting_evidence must not be empty.")
             if outcome in {"insufficient_evidence", "needs_review"} and not lims:
                 errors.append(
@@ -1340,6 +1375,7 @@ def validate_annotator_submission(
         duplicate_case_ids=sorted(set(duplicate_cases)),
         unknown_case_ids=sorted(set(unknown_cases)),
         distinct_annotator_ids=sorted(annotator_ids),
+        missing_field_counts=dict(sorted(missing_counts.items())),
         errors=errors,
         warnings=warnings,
         is_valid=len(errors) == 0,
@@ -1720,6 +1756,206 @@ def reconcile_blinded_annotations(
     return summary
 
 
+def apply_single_reviewer_annotations(
+    *,
+    dataset_dir: Path,
+    annotator1_csv: Path,
+) -> SingleReviewerGroundTruthReport:
+    """Record genuine Reviewer 1 judgments into provisional artifacts and manifest.json without bypassing held-out dual-review."""
+    manifest_path = dataset_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest not found: {manifest_path}")
+
+    validation = validate_annotator_submission(
+        dataset_dir=dataset_dir,
+        csv_path=annotator1_csv,
+        require_complete=True,
+    )
+    if not validation.is_valid:
+        raise ValueError(
+            "Single-reviewer CSV validation failed: " + "; ".join(validation.errors[:5])
+        )
+
+    rows, _ = _read_annotator_rows_strict(annotator1_csv)
+    sheet1 = {r["case_id"]: r for r in rows if r.get("case_id")}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    images_by_id = {img["image_id"]: img for img in manifest.get("images", [])}
+    dataset_version = str(manifest.get("dataset_version") or "")
+    valid_outcomes = {o.value for o in ProposedOutcome}
+
+    ann_id = validation.distinct_annotator_ids[0]
+    annotated_dev = 0
+    provisional_ho = 0
+    unannotated = 0
+    outcomes_by_split: dict[str, Counter[str]] = defaultdict(Counter)
+    provisional_records: list[dict[str, Any]] = []
+
+    for case in manifest.get("test_cases", []):
+        cid = case["case_id"]
+        row = sheet1.get(cid)
+        if row is None:
+            unannotated += 1
+            continue
+
+        o1 = row.get("expected_outcome", "").lower()
+        if o1 not in valid_outcomes:
+            unannotated += 1
+            continue
+
+        ev1 = row.get("supporting_evidence", "")
+        lims_raw = row.get("known_visual_limitations", "")
+        vis = row.get("target_visibility", "")
+        qobs = row.get("quality_observations", "")
+        att = row.get("reviewer_attestation", "")
+
+        missing_fields: list[str] = []
+        if not lims_raw:
+            missing_fields.append("known_visual_limitations")
+        if not qobs:
+            missing_fields.append("quality_observations")
+        if not att:
+            missing_fields.append("reviewer_attestation")
+        if len(ev1) < 10:
+            missing_fields.append("detailed_supporting_evidence")
+
+        rec1 = {
+            "annotator_id": ann_id,
+            "label": o1,
+            "status": "submitted",
+            "notes": ev1,
+        }
+        lims_manifest = (
+            lims_raw
+            if lims_raw
+            else "Not supplied by Reviewer 1 in single-reviewer export; pending full limitations & Reviewer 2 check."
+        )
+        split = str(case.get("split") or "")
+        outcomes_by_split[split][o1] += 1
+
+        if split == "dev":
+            annotated_dev += 1
+            case_status = "annotated_single"
+            case_expected: str | None = o1
+            gt_tier = "provisional_single_reviewer_dev"
+            ann_source = "provisional_single_reviewer_human"
+            case["expected_outcome"] = case_expected
+            case["annotation_status"] = case_status
+            case["annotation"] = {
+                "expected_outcome": case_expected,
+                "supporting_evidence": ev1,
+                "known_visual_limitations": lims_manifest,
+                "annotation_source": ann_source,
+                "annotator_1": rec1,
+                "annotator_2": None,
+                "agreement": "pending",
+                "reconciliation_decision": None,
+                "reconciliation_rationale": None,
+            }
+        else:
+            # Never populate verified held_out expected_outcome without independent Reviewer 2 reconciliation
+            provisional_ho += 1
+            case_status = "pending"
+            case_expected = None
+            gt_tier = "provisional_single_reviewer_unreconciled_held_out"
+            ann_source = "pending_reviewer_2_for_held_out_reconciliation"
+            case["expected_outcome"] = None
+            case["annotation_status"] = "pending"
+            case["annotation"] = {
+                "expected_outcome": None,
+                "supporting_evidence": "",
+                "known_visual_limitations": lims_manifest,
+                "annotation_source": ann_source,
+                "annotator_1": rec1,
+                "annotator_2": None,
+                "agreement": "pending",
+                "reconciliation_decision": None,
+                "reconciliation_rationale": None,
+            }
+
+        for img_id in case.get("evidence_image_ids", []):
+            img_rec = images_by_id.get(img_id)
+            if img_rec is not None and img_rec.get("rule_id") == case.get("rule_id"):
+                img_rec["expected_outcome"] = case["expected_outcome"]
+                img_rec["annotation_status"] = case["annotation_status"]
+                img_rec["annotation"] = dict(case["annotation"])
+
+        provisional_records.append(
+            {
+                "case_id": cid,
+                "split": split,
+                "rule_id": case["rule_id"],
+                "rule_version": case.get("rule_version", "1.0"),
+                "dataset_version": dataset_version,
+                "evidence_image_ids": "|".join(case.get("evidence_image_ids", [])),
+                "reference_image_id": case.get("reference_image_id") or "",
+                "ground_truth_tier": gt_tier,
+                "held_out_safeguard_status": (
+                    "blocked_pending_reviewer_2_reconciliation" if split == "held_out" else "dev_single_reviewer_provisional"
+                ),
+                "annotator_1_id": ann_id,
+                "annotator_1_outcome": o1,
+                "target_visibility": vis,
+                "supporting_evidence": ev1,
+                "known_visual_limitations": lims_raw,
+                "quality_observations": qobs,
+                "reviewer_attestation": att,
+                "annotator_2_id": "",
+                "annotator_2_outcome": "",
+                "reconciled_final_outcome": "",
+                "missing_or_minimal_fields": "|".join(missing_fields),
+            }
+        )
+
+    manifest["dataset_status"] = "incomplete"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    prov_json = dataset_dir / "provisional_single_reviewer_ground_truth.json"
+    prov_csv = dataset_dir / "provisional_single_reviewer_ground_truth.csv"
+    prov_json.write_text(
+        json.dumps(
+            {
+                "ground_truth_tier": "provisional_single_reviewer",
+                "warning": (
+                    "PROVISIONAL SINGLE-REVIEWER DATASET ONLY. Reviewer 2 is absent; "
+                    "held_out remains strictly unverified and blocked from live/held-out evaluation."
+                ),
+                "dataset_version": dataset_version,
+                "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "annotator_id": ann_id,
+                "total_cases": len(provisional_records),
+                "annotated_dev_count": annotated_dev,
+                "provisional_held_out_count": provisional_ho,
+                "outcome_counts_by_split": {k: dict(v) for k, v in sorted(outcomes_by_split.items())},
+                "missing_field_counts": validation.missing_field_counts,
+                "cases": provisional_records,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    cols = list(provisional_records[0].keys()) if provisional_records else []
+    with prov_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=cols)
+        writer.writeheader()
+        writer.writerows(provisional_records)
+
+    return SingleReviewerGroundTruthReport(
+        dataset_dir=str(dataset_dir.resolve()),
+        annotator_id=ann_id,
+        total_cases=len(manifest.get("test_cases", [])),
+        annotated_dev_count=annotated_dev,
+        provisional_held_out_count=provisional_ho,
+        unannotated_count=unannotated,
+        outcome_counts_by_split={k: dict(v) for k, v in sorted(outcomes_by_split.items())},
+        missing_field_counts=validation.missing_field_counts,
+        manifest_path=str(manifest_path.resolve()),
+        provisional_json_path=str(prov_json.resolve()),
+        provisional_csv_path=str(prov_csv.resolve()),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Local private dealership ZIP/CSV intake, mapping, and annotation reconciliation."
@@ -1742,6 +1978,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--overwrite", action="store_true", help="Allow overwriting existing output.")
     parser.add_argument("--subset-target", type=int, default=DEFAULT_SUBSET_TARGET)
     parser.add_argument("--reconcile", action="store_true", help="Reconcile completed annotator CSVs.")
+    parser.add_argument(
+        "--apply-single-reviewer",
+        action="store_true",
+        help="Apply Reviewer 1 CSV into provisional single-reviewer ground truth and dev manifest without bypassing held-out dual-review.",
+    )
     parser.add_argument("--validate-annotations", action="store_true", help="Validate annotator CSV submissions against manifest.")
     parser.add_argument("--agreement-report", action="store_true", help="Compute inter-reviewer agreement metrics.")
     parser.add_argument("--annotator1-csv", type=Path, default=None)
@@ -1773,6 +2014,16 @@ def main(argv: list[str] | None = None) -> int:
             annotator2_csv=args.annotator2_csv,
         )
         print(ag.model_dump_json(indent=2))
+        return 0
+
+    if args.apply_single_reviewer:
+        if args.annotator1_csv is None:
+            parser.error("--apply-single-reviewer requires --annotator1-csv.")
+        sr_rep = apply_single_reviewer_annotations(
+            dataset_dir=args.output_dir,
+            annotator1_csv=args.annotator1_csv,
+        )
+        print(sr_rep.model_dump_json(indent=2))
         return 0
 
     if args.reconcile:

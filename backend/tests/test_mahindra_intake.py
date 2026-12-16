@@ -512,3 +512,62 @@ def test_validation_agreement_and_multi_rule_case_reconciliation_preserve_distin
     assert by_img["mh_img_0001"]["expected_outcome"] == "pass"
     assert (out_dir / "reconciled_ground_truth.json").is_file()
     assert (out_dir / "reconciled_ground_truth.csv").is_file()
+
+
+def test_single_reviewer_provisional_ground_truth_preserves_held_out_safeguard_and_allows_future_reconciliation(
+    tmp_path: Path,
+) -> None:
+    from auditra.config import Settings
+    from auditra.vision.evaluate import load_batch2_manifest, validate_batch2_dataset
+    from auditra.vision.mahindra_intake import apply_single_reviewer_annotations
+
+    src_zip = _build_synthetic_dealership_zip(tmp_path / "sample.zip")
+    out_dir = tmp_path / "single_rev_eval"
+    run_mahindra_intake(zip_path=src_zip, output_dir=out_dir, dry_run=False)
+
+    sheet1 = out_dir / "private_only" / "blinded_annotator_1.csv"
+    with sheet1.open("r", encoding="utf-8", newline="") as handle:
+        rows1 = list(csv.DictReader(handle))
+    for r in rows1:
+        r["annotator_id"] = "reviewer_one"
+        r["expected_outcome"] = "pass" if r["split"] == "dev" else "fail"
+        r["supporting_evidence"] = "good"
+    with sheet1.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.DictWriter(handle, fieldnames=list(rows1[0].keys()))
+        w.writeheader()
+        w.writerows(rows1)
+
+    sr = apply_single_reviewer_annotations(dataset_dir=out_dir, annotator1_csv=sheet1)
+    assert sr.annotated_dev_count == 2
+    assert sr.provisional_held_out_count == 1
+    assert sr.missing_field_counts["known_visual_limitations"] == 3
+    assert sr.missing_field_counts["brief_or_minimal_supporting_evidence"] == 3
+    assert (out_dir / "provisional_single_reviewer_ground_truth.json").is_file()
+    assert (out_dir / "provisional_single_reviewer_ground_truth.csv").is_file()
+
+    # dev passes Batch2Dataset validation, while held_out strictly stays blocked!
+    loaded = load_batch2_manifest(out_dir / "manifest.json")
+    assert loaded.dataset_status == "incomplete"
+    assert validate_batch2_dataset(loaded, dataset_dir=out_dir, split="dev", settings=Settings(environment="test")) == []
+    ho_errs = validate_batch2_dataset(loaded, dataset_dir=out_dir, split="held_out", settings=Settings(environment="test"))
+    assert any("pending independent dual-annotator reconciliation" in e for e in ho_errs)
+
+    # Later when Reviewer 2 contributes, --reconcile cleanly produces final reconciled dataset!
+    sheet2 = out_dir / "private_only" / "blinded_annotator_2.csv"
+    with sheet2.open("r", encoding="utf-8", newline="") as handle:
+        rows2 = list(csv.DictReader(handle))
+    for r in rows2:
+        r["annotator_id"] = "reviewer_two"
+        r["expected_outcome"] = "pass" if r["split"] == "dev" else "fail"
+        r["supporting_evidence"] = "Verified second review."
+        r["known_visual_limitations"] = "None noted."
+    with sheet2.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.DictWriter(handle, fieldnames=list(rows2[0].keys()))
+        w.writeheader()
+        w.writerows(rows2)
+
+    rec = reconcile_blinded_annotations(
+        dataset_dir=out_dir, annotator1_csv=sheet1, annotator2_csv=sheet2
+    )
+    assert rec.reconciled_count == 3
+    assert rec.ready_for_held_out_eval_count == 1
