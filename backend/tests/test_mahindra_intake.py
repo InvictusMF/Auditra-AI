@@ -261,3 +261,148 @@ def test_blinded_annotation_reconciliation_enforces_distinct_reviewers_and_handl
     assert rec.reconciled_count == 1
     assert rec.disagreement_count == 1
     assert rec.missing_or_incomplete_count == 1
+
+
+def _build_synthetic_structured_xlsx(xlsx_path: Path) -> Path:
+    shared_strings = [
+        "S no.",
+        "Group",
+        "Focus Area",
+        "Norms for Audit",
+        "Audit Questions",
+        "Answer Type",
+        "Photo Label",
+        "Exterior Access",
+        "Brand Signage",
+        "Clean Fascia",
+        "Is brand signage illuminated and intact?",
+        "Yes/No",
+        "Facade Photo",
+        "Showroom Floor",
+        "Is the floor free of clutter and spills?",
+    ]
+    ss_xml = "".join(
+        f"<si><t>{s}</t></si>" for s in shared_strings
+    )
+    shared_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"{ss_xml}</sst>"
+    )
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<sheetData>"
+        '<row r="1">'
+        '<c r="A1" t="s"><v>0</v></c>'
+        '<c r="B1" t="s"><v>1</v></c>'
+        '<c r="D1" t="s"><v>2</v></c>'
+        '<c r="E1" t="s"><v>3</v></c>'
+        '<c r="G1" t="s"><v>4</v></c>'
+        '<c r="H1" t="s"><v>5</v></c>'
+        '<c r="I1" t="s"><v>6</v></c>'
+        "</row>"
+        '<row r="2">'
+        '<c r="B2" t="s"><v>7</v></c>'
+        '<c r="D2" t="s"><v>8</v></c>'
+        '<c r="E2" t="s"><v>9</v></c>'
+        '<c r="G2" t="s"><v>10</v></c>'
+        '<c r="H2" t="s"><v>11</v></c>'
+        '<c r="I2" t="s"><v>12</v></c>'
+        "</row>"
+        '<row r="3">'
+        '<c r="D3" t="s"><v>13</v></c>'
+        '<c r="G3" t="s"><v>14</v></c>'
+        '<c r="H3" t="s"><v>11</v></c>'
+        "</row>"
+        "</sheetData>"
+        "</worksheet>"
+    )
+    with zipfile.ZipFile(xlsx_path, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", shared_xml.encode("utf-8"))
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml.encode("utf-8"))
+    return xlsx_path
+
+
+def test_mahindra_intake_rejects_duplicate_archive_entries_and_parses_structured_xlsx(
+    tmp_path: Path,
+) -> None:
+    dup_zip = tmp_path / "dup_entry.zip"
+    src_zip = _build_synthetic_dealership_zip(tmp_path / "base.zip")
+    with zipfile.ZipFile(src_zip, "r") as zin, zipfile.ZipFile(dup_zip, "w") as zout:
+        for item in zin.infolist():
+            zout.writestr(item.filename, zin.read(item.filename))
+        zout.writestr("sample_images/images/img_1.jpg", _jpeg_bytes((100, 100, 100)))
+
+    with pytest.raises(ValueError, match="Duplicate archive entry"):
+        run_mahindra_intake(zip_path=dup_zip, output_dir=tmp_path / "out_dup", dry_run=True)
+
+    xlsx_path = _build_synthetic_structured_xlsx(tmp_path / "Project.xlsx")
+    out_dir = tmp_path / "xlsx_eval"
+    rep = run_mahindra_intake(zip_path=src_zip, xlsx_path=xlsx_path, output_dir=out_dir, dry_run=False)
+    assert rep.xlsx_traceability_count == 2  # Header row 1 excluded
+    linkage = json.loads((out_dir / "private_only" / "private_linkage_do_not_publish.json").read_text(encoding="utf-8"))
+    trace = linkage["xlsx_traceability"]
+    assert trace[0]["section"] == "Exterior Access > Brand Signage"
+    assert trace[1]["section"] == "Exterior Access > Showroom Floor"  # Group carried forward cleanly
+    assert "Photo: Facade Photo" in trace[0]["requirement"]
+
+
+def test_pending_and_reconciled_mahindra_manifests_are_compatible_with_batch2_manifest(
+    tmp_path: Path,
+) -> None:
+    from auditra.config import Settings
+    from auditra.vision.evaluate import load_batch2_manifest, validate_batch2_dataset
+    from auditra.vision.intake import validate_batch2_intake
+
+    src_zip = _build_synthetic_dealership_zip(tmp_path / "sample.zip")
+    out_dir = tmp_path / "compat_eval"
+    run_mahindra_intake(zip_path=src_zip, output_dir=out_dir, dry_run=False)
+
+    # Structural validation succeeds on pending manifest, while evaluation preflight fails closed
+    manifest = load_batch2_manifest(out_dir / "manifest.json")
+    assert len(manifest.test_cases) == 3
+    dev_errs = validate_batch2_dataset(
+        manifest, dataset_dir=out_dir, split="dev", settings=Settings(environment="test")
+    )
+    ho_errs = validate_batch2_dataset(
+        manifest, dataset_dir=out_dir, split="held_out", settings=Settings(environment="test")
+    )
+    assert any("expected_outcome" in e or "pending" in e for e in dev_errs)
+    assert any("reconciliation" in e for e in ho_errs)
+
+    # Complete independent dual annotations on both sheets & verify Batch2Manifest + intake compatibility
+    sheet1_path = out_dir / "private_only" / "blinded_annotator_1.csv"
+    sheet2_path = out_dir / "private_only" / "blinded_annotator_2.csv"
+    for p, ann_id in ((sheet1_path, "reviewer_one"), (sheet2_path, "reviewer_two")):
+        with p.open("r", encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        for r in rows:
+            r["annotator_id"] = ann_id
+            r["expected_outcome"] = "pass"
+            r["supporting_evidence"] = "Visibly clean and unobstructed area."
+            r["known_visual_limitations"] = "Synthetic unit test capture."
+        with p.open("w", encoding="utf-8", newline="") as handle:
+            w = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+
+    rec = reconcile_blinded_annotations(
+        dataset_dir=out_dir, annotator1_csv=sheet1_path, annotator2_csv=sheet2_path
+    )
+    assert rec.reconciled_count == 3
+    assert rec.disagreement_count == 0
+    reconciled_manifest = load_batch2_manifest(out_dir / "manifest.json")
+    assert validate_batch2_dataset(
+        reconciled_manifest, dataset_dir=out_dir, split="all", settings=Settings(environment="test")
+    ) == []
+
+    # Add synthetic release permission metadata and confirm full intake validator passes cleanly
+    raw_manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    for img in raw_manifest["images"]:
+        img["permission_granted"] = True
+        img["permission_reference"] = "synthetic-test-release"
+    (out_dir / "manifest.json").write_text(json.dumps(raw_manifest, indent=2), encoding="utf-8")
+    intake_rep = validate_batch2_intake(dataset_dir=out_dir, settings=Settings(environment="test"))
+    assert intake_rep.integrity_passed is True
+    assert intake_rep.evaluation_ready_case_count == 3

@@ -306,6 +306,10 @@ def _hamming_distance(a: int, b: int) -> int:
     return (a ^ b).bit_count()
 
 
+def _col_letters_from_ref(cell_ref: str) -> str:
+    return "".join(ch for ch in cell_ref if ch.isalpha()).upper()
+
+
 def _parse_xlsx_requirements(xlsx_path: Path | None) -> list[XlsxRequirementRow]:
     if xlsx_path is None:
         return []
@@ -328,14 +332,17 @@ def _parse_xlsx_requirements(xlsx_path: Path | None) -> list[XlsxRequirementRow]
             return []
         sheet_root = ET.fromstring(zf.read(sheet_names[0]))
 
-    rows_data: list[list[str]] = []
-    for row_elem in sheet_root.iter():
+    rows_with_cols: list[tuple[int, dict[str, str]]] = []
+    for row_idx_seq, row_elem in enumerate(sheet_root.iter(), start=1):
         if not row_elem.tag.endswith("}row"):
             continue
-        cells: list[str] = []
-        for cell_elem in row_elem:
+        rnum = int(row_elem.attrib.get("r") or row_idx_seq)
+        col_map: dict[str, str] = {}
+        ordered_vals: list[str] = []
+        for col_pos, cell_elem in enumerate(row_elem, start=1):
             if not cell_elem.tag.endswith("}c"):
                 continue
+            col_key = _col_letters_from_ref(cell_elem.attrib.get("r", "")) or f"C{col_pos}"
             cell_type = cell_elem.attrib.get("t", "")
             val_elem = next((c for c in cell_elem if c.tag.endswith("}v")), None)
             if val_elem is None or val_elem.text is None:
@@ -345,28 +352,87 @@ def _parse_xlsx_requirements(xlsx_path: Path | None) -> list[XlsxRequirementRow]
                     if is_elem is not None
                     else ""
                 )
-                cells.append(text_val)
+                col_map[col_key] = text_val
+                ordered_vals.append(text_val)
                 continue
             raw_val = val_elem.text.strip()
             if cell_type == "s" and raw_val.isdigit():
                 idx = int(raw_val)
-                cells.append(shared_strings[idx] if idx < len(shared_strings) else raw_val)
+                text_val = shared_strings[idx] if idx < len(shared_strings) else raw_val
             else:
-                cells.append(raw_val)
-        if any(cells):
-            rows_data.append(cells)
+                text_val = raw_val
+            col_map[col_key] = text_val
+            ordered_vals.append(text_val)
+        if any(v.strip() for v in ordered_vals):
+            rows_with_cols.append((rnum, col_map))
+
+    if not rows_with_cols:
+        return []
+
+    first_row_map = rows_with_cols[0][1]
+    header_lookup = {v.strip().lower(): col for col, v in first_row_map.items() if v.strip()}
+    structured_audit_headers = bool(
+        {"audit questions", "focus area", "photo label"} & set(header_lookup.keys())
+    )
 
     parsed: list[XlsxRequirementRow] = []
+    if structured_audit_headers:
+        group_col = header_lookup.get("group", "B")
+        focus_col = header_lookup.get("focus area", "D")
+        norms_col = header_lookup.get("norms for audit", "E")
+        question_col = header_lookup.get("audit questions", "G")
+        answer_col = header_lookup.get("answer type", "H")
+        photo_col = header_lookup.get("photo label", "I")
+
+        cur_group = ""
+        cur_focus = ""
+        cur_norm = ""
+        for rnum, col_map in rows_with_cols[1:]:
+            if col_map.get(group_col, "").strip():
+                cur_group = col_map[group_col].strip()
+            if col_map.get(focus_col, "").strip():
+                cur_focus = col_map[focus_col].strip()
+            if col_map.get(norms_col, "").strip():
+                cur_norm = col_map[norms_col].strip()
+
+            question = " ".join(col_map.get(question_col, "").split())
+            ans_type = col_map.get(answer_col, "").strip()
+            photo_label = " ".join(col_map.get(photo_col, "").split())
+            section = " > ".join(part for part in (cur_group, cur_focus) if part) or "General"
+            detail_parts = [part for part in (question, f"Photo: {photo_label}" if photo_label else "", f"Answer: {ans_type}" if ans_type else "") if part]
+            if not detail_parts and cur_norm:
+                detail_parts.append(cur_norm)
+            joined = " | ".join(detail_parts)
+            if not joined:
+                continue
+            lowered = f"{section} {joined}".lower()
+            matched_rules: list[str] = []
+            for _cat, spec in CATEGORY_MAPPING_SPEC.items():
+                if any(kw in lowered for kw in spec["xlsx_keywords"]):
+                    for rule_id in spec["candidate_rule_ids"]:
+                        if rule_id not in matched_rules:
+                            matched_rules.append(rule_id)
+            parsed.append(
+                XlsxRequirementRow(
+                    trace_id=f"xlsx_row_{rnum:03d}",
+                    section=section[:160],
+                    requirement=joined[:240],
+                    matched_pilot_rules=matched_rules,
+                )
+            )
+        return parsed
+
     current_section = "General"
-    for row_idx, cells in enumerate(rows_data, start=1):
-        joined = " | ".join(c for c in cells if c).strip()
+    for row_idx, (_rnum, col_map) in enumerate(rows_with_cols, start=1):
+        cells = [v for v in col_map.values() if v.strip()]
+        joined = " | ".join(cells).strip()
         if not joined:
             continue
         if len(cells) == 1 and len(joined) < 80:
             current_section = joined
             continue
         lowered = joined.lower()
-        matched_rules: list[str] = []
+        matched_rules = []
         for _cat, spec in CATEGORY_MAPPING_SPEC.items():
             if any(kw in lowered for kw in spec["xlsx_keywords"]):
                 for rule_id in spec["candidate_rule_ids"]:
@@ -594,6 +660,8 @@ def run_mahindra_intake(
             normalized = info.filename.replace("\\", "/")
             if info.is_dir():
                 continue
+            if normalized in member_map:
+                raise ValueError(f"Duplicate archive entry path disallowed: {normalized}")
             member_map[normalized] = info
 
         csv_members = [m for m in member_map if m.lower().endswith("manifest.csv")]
@@ -1015,11 +1083,14 @@ def _write_private_outputs(
                     "scene_id": img.pseudo_scene_id,
                     "outlet_id": img.pseudo_outlet_id,
                     "rule_id": img.primary_rule_id,
+                    "rule_version": "1.0",
                     "rule_category": rule_def.category,
                     "rule_criterion": rule_def.rule_criterion,
                     "required_view": rule_def.required_view,
+                    "na_eligible": False,
                     "evidence_image_ids": [img.pseudo_image_id],
                     "reference_image_id": None,
+                    "reference_image_required": bool(rule_def.reference_image_required),
                     "expected_outcome": None,
                     "annotation_status": "pending_annotation",
                     "annotation": {
@@ -1172,23 +1243,27 @@ def reconcile_blinded_annotations(
 
         rec1 = {
             "annotator_id": a1_id,
-            "outcome": o1,
-            "supporting_evidence": ev1,
+            "label": o1,
+            "status": "submitted",
+            "notes": ev1,
             "known_visual_limitations": r1.get("known_visual_limitations", ""),
         }
         rec2 = {
             "annotator_id": a2_id,
-            "outcome": o2,
-            "supporting_evidence": ev2,
+            "label": o2,
+            "status": "submitted",
+            "notes": ev2,
             "known_visual_limitations": r2.get("known_visual_limitations", ""),
         }
 
         if o1 == o2:
             final_outcome = o1
             status = "reconciled"
-            agreement = True
-            decision = "unanimous_dual_agreement"
-            rationale = f"Annotators {a1_id} and {a2_id} independently agreed on '{o1}'."
+            agreement = "agree"
+            decision = final_outcome
+            rationale = (
+                f"Unanimous dual agreement: annotators {a1_id} and {a2_id} independently selected '{o1}'."
+            )
         else:
             adj = adjudications.get(cid, {})
             adj_out = adj.get("expected_outcome", "").lower()
@@ -1197,9 +1272,9 @@ def reconcile_blinded_annotations(
             if adj_out in valid_outcomes and adj_id and adj_reason and adj_id not in {a1_id, a2_id}:
                 final_outcome = adj_out
                 status = "reconciled"
-                agreement = False
-                decision = f"adjudicated_by_{adj_id}"
-                rationale = adj_reason
+                agreement = "disagree"
+                decision = final_outcome
+                rationale = f"Adjudicated by {adj_id}: {adj_reason}"
             else:
                 disagreement_count += 1
                 disagreements.append(
@@ -1210,12 +1285,20 @@ def reconcile_blinded_annotations(
                 case["annotation"].update(
                     {
                         "expected_outcome": None,
+                        "supporting_evidence": "",
                         "annotation_source": "dual_blinded_disagreement",
                         "annotator_1": rec1,
                         "annotator_2": rec2,
-                        "agreement": False,
+                        "agreement": "disagree",
+                        "reconciliation_decision": None,
+                        "reconciliation_rationale": None,
                     }
                 )
+                for img_id in case.get("evidence_image_ids", []):
+                    if img_id in images_by_id:
+                        images_by_id[img_id]["expected_outcome"] = None
+                        images_by_id[img_id]["annotation_status"] = "needs_adjudication"
+                        images_by_id[img_id]["annotation"].update(case["annotation"])
                 continue
 
         reconciled_count += 1
