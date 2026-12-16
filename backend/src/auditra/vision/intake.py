@@ -412,7 +412,9 @@ def _check_annotation_integrity(
         isinstance(ann1, dict)
         and isinstance(ann2, dict)
         and _is_non_blank(ann1.get("annotator_id"))
-        and ann1.get("annotator_id") == ann2.get("annotator_id")
+        and _is_non_blank(ann2.get("annotator_id"))
+        and str(ann1.get("annotator_id")).strip().casefold()
+        == str(ann2.get("annotator_id")).strip().casefold()
     ):
         problems.append(("duplicate_annotator", "Held-out annotator_1 and annotator_2 must be two distinct reviewers."))
 

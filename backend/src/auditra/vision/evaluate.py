@@ -674,7 +674,10 @@ def _validate_held_out_annotation_fields(
         raise ValueError(
             f"Reconciled held-out {entity_label} requires submitted annotator_2 label and ID"
         )
-    if annotation.annotator_1.annotator_id == annotation.annotator_2.annotator_id:
+    if (
+        annotation.annotator_1.annotator_id.strip().casefold()
+        == annotation.annotator_2.annotator_id.strip().casefold()
+    ):
         raise ValueError(
             f"Reconciled held-out {entity_label} requires two distinct independent annotators"
         )
