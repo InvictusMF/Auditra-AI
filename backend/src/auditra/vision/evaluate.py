@@ -25,9 +25,16 @@ from auditra.vision.contracts import (
     ProcessingStatus,
     ProposedOutcome,
     ReferenceImageInput,
+    TokenUsage,
     VisionAnalyzer,
 )
 from auditra.vision.gemini import GeminiVisionAnalyzer
+from auditra.vision.intake import (
+    format_intake_summary,
+    resolve_safe_dataset_file,
+    validate_batch2_intake,
+    write_intake_report,
+)
 from auditra.vision.prompts import DEFAULT_PROMPT_VERSION
 from auditra.vision.service import MultiRuleAnalyzerProtocol, VisionAnalysisService
 
@@ -108,6 +115,11 @@ BATCH2_CSV_COLUMNS = (
     "bounding_region_count",
     "finding_id",
     "annotation_status",
+    "usage_available",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "estimated_cost_usd",
     "observation",
 )
 
@@ -448,6 +460,16 @@ class Batch2ImageRecord(BaseModel):
     reference_image_id: str | None = None
     related_image_ids: list[str] = Field(default_factory=list)
     scenario_tags: list[str] = Field(default_factory=list)
+    acquisition_id: str | None = None
+    permission_reference: str | None = None
+    permission_granted: bool | None = None
+    sha256_hex: str | None = None
+    width: int | None = None
+    height: int | None = None
+    media_type: AllowedMediaType | None = None
+    is_duplicate_submission: bool = False
+    duplicate_of_image_id: str | None = None
+    collection_status: Literal["needed", "collected"] = "collected"
     annotation: Batch2Annotation
 
     @model_validator(mode="after")
@@ -484,6 +506,12 @@ class Batch2ReferenceImage(BaseModel):
     provenance: str = Field(min_length=1)
     license: str = Field(min_length=1)
     image_type: Literal["real", "staged", "synthetic"]
+    permission_reference: str | None = None
+    permission_granted: bool | None = None
+    sha256_hex: str | None = None
+    width: int | None = None
+    height: int | None = None
+    media_type: AllowedMediaType | None = None
 
     @model_validator(mode="after")
     def validate_reference_record(self) -> "Batch2ReferenceImage":
@@ -543,6 +571,24 @@ class MissingAssetGap(BaseModel):
     required_scenarios: list[str] = Field(default_factory=list)
     annotation_status: str = "missing"
     status: str = "missing"
+
+
+class PlannedAcquisitionSlot(BaseModel):
+    """Planned image acquisition slot awaiting collection and dual-stage verification."""
+
+    acquisition_id: str = Field(min_length=1)
+    rule_id: str = Field(min_length=1)
+    split: SplitName
+    target_scene_id: str = Field(min_length=1)
+    target_outlet_id: str = Field(min_length=1)
+    required_scenario: str = Field(min_length=1)
+    required_view: str = Field(min_length=1)
+    reference_image_required: bool = False
+    expected_reference_image_id: str | None = None
+    related_acquisition_ids: list[str] = Field(default_factory=list)
+    is_duplicate_test: bool = False
+    collection_status: Literal["needed", "collected"] = "needed"
+    collected_image_id: str | None = None
 
 
 def _validate_held_out_annotation_fields(
@@ -617,6 +663,7 @@ class Batch2Manifest(BaseModel):
     images: list[Batch2ImageRecord] = Field(default_factory=list)
     reference_images: list[Batch2ReferenceImage] = Field(default_factory=list)
     test_cases: list[Batch2EvaluationCase] = Field(default_factory=list)
+    planned_acquisitions: list[PlannedAcquisitionSlot] = Field(default_factory=list)
     missing_assets: list[MissingAssetGap] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -690,6 +737,37 @@ class Batch2Manifest(BaseModel):
                         f"Case '{case.case_id}' ({case.split}) cannot reference reference_image '{case.reference_image_id}' from split '{ref.split}'"
                     )
 
+        slots_by_id: dict[str, PlannedAcquisitionSlot] = {}
+        for slot in self.planned_acquisitions:
+            if slot.acquisition_id in slots_by_id:
+                raise ValueError(
+                    f"Duplicate acquisition_id in manifest: {slot.acquisition_id}"
+                )
+            slots_by_id[slot.acquisition_id] = slot
+            if slot.split == "dev":
+                dev_scenes.add(slot.target_scene_id)
+                dev_outlets.add(slot.target_outlet_id)
+            else:
+                held_out_scenes.add(slot.target_scene_id)
+                held_out_outlets.add(slot.target_outlet_id)
+            if slot.collection_status == "collected":
+                if not slot.collected_image_id or slot.collected_image_id not in images_by_id:
+                    raise ValueError(
+                        f"Collected acquisition slot '{slot.acquisition_id}' must reference an existing image_id"
+                    )
+
+        for img in self.images:
+            if img.acquisition_id is not None:
+                slot = slots_by_id.get(img.acquisition_id)
+                if slot is None:
+                    raise ValueError(
+                        f"Image '{img.image_id}' references unknown acquisition_id '{img.acquisition_id}'"
+                    )
+                if slot.split != img.split or slot.rule_id != img.rule_id:
+                    raise ValueError(
+                        f"Image '{img.image_id}' does not match planned slot '{img.acquisition_id}' split/rule"
+                    )
+
         overlapping_scenes = dev_scenes & held_out_scenes
         if overlapping_scenes:
             raise ValueError(
@@ -710,6 +788,7 @@ class TokenUsageSummary(BaseModel):
     total_output_tokens: int | None = None
     total_tokens: int | None = None
     cases_with_token_usage: int = 0
+    cases_without_token_usage: int = 0
 
 
 class CostTelemetrySummary(BaseModel):
@@ -742,6 +821,7 @@ class Batch2CaseResult(BaseModel):
     bounding_region_count: int = 0
     observation: str
     annotation_status: str
+    usage_available: bool = False
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
@@ -812,11 +892,7 @@ def _selected_splits(split: SplitSelector) -> tuple[SplitName, ...]:
 
 
 def _resolve_safe_dataset_file(dataset_dir: Path, relative_path: str) -> Path:
-    root = dataset_dir.resolve()
-    candidate = (root / relative_path).resolve()
-    if not candidate.is_relative_to(root):
-        raise ValueError(f"Asset path resolves outside dataset directory: {relative_path}")
-    return candidate
+    return resolve_safe_dataset_file(dataset_dir, relative_path)
 
 
 def validate_batch2_dataset(
@@ -947,16 +1023,23 @@ def _load_image_payload(
 
 def _extract_optional_token_usage(
     result: AnalysisJobResult,
-) -> tuple[int | None, int | None, int | None, float | None]:
+) -> tuple[bool, int | None, int | None, int | None, float | None]:
     usage = getattr(result, "token_usage", None)
+    if isinstance(usage, TokenUsage):
+        in_tok = usage.input_token_count
+        out_tok = usage.output_token_count
+        tot_tok = usage.total_token_count
+        cost_usd = usage.cost_usd
+        available = any(val is not None for val in (in_tok, out_tok, tot_tok))
+        return available, in_tok, out_tok, tot_tok, cost_usd
     if isinstance(usage, dict):
-        return (
-            usage.get("input_tokens"),
-            usage.get("output_tokens"),
-            usage.get("total_tokens"),
-            usage.get("estimated_cost_usd"),
-        )
-    return None, None, None, None
+        in_tok = usage.get("input_token_count", usage.get("input_tokens"))
+        out_tok = usage.get("output_token_count", usage.get("output_tokens"))
+        tot_tok = usage.get("total_token_count", usage.get("total_tokens"))
+        cost_usd = usage.get("cost_usd", usage.get("estimated_cost_usd"))
+        available = any(val is not None for val in (in_tok, out_tok, tot_tok))
+        return available, in_tok, out_tok, tot_tok, cost_usd
+    return False, None, None, None, None
 
 
 def _evaluate_batch2_case(
@@ -1042,7 +1125,9 @@ def _evaluate_batch2_case(
 
     result = service.analyze_job(job)
     finding = result.finding
-    in_tok, out_tok, tot_tok, cost_usd = _extract_optional_token_usage(result)
+    usage_available, in_tok, out_tok, tot_tok, cost_usd = _extract_optional_token_usage(
+        result
+    )
     warning_codes = [w.code.value for w in finding.quality_warnings]
 
     if finding.processing_status == ProcessingStatus.COMPLETED:
@@ -1068,6 +1153,7 @@ def _evaluate_batch2_case(
             bounding_region_count=len(finding.bounding_regions),
             observation=finding.observation,
             annotation_status=case.annotation_status,
+            usage_available=usage_available,
             input_tokens=in_tok,
             output_tokens=out_tok,
             total_tokens=tot_tok,
@@ -1100,6 +1186,7 @@ def _evaluate_batch2_case(
         bounding_region_count=len(finding.bounding_regions),
         observation=finding.observation,
         annotation_status=case.annotation_status,
+        usage_available=usage_available,
         input_tokens=in_tok,
         output_tokens=out_tok,
         total_tokens=tot_tok,
@@ -1200,16 +1287,20 @@ def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSum
         round(float(statistics.median(latencies)), 2) if latencies else None
     )
 
-    token_items = [item for item in results if item.total_tokens is not None]
-    if token_items:
-        token_usage = TokenUsageSummary(
-            total_input_tokens=sum(item.input_tokens or 0 for item in token_items),
-            total_output_tokens=sum(item.output_tokens or 0 for item in token_items),
-            total_tokens=sum(item.total_tokens or 0 for item in token_items),
-            cases_with_token_usage=len(token_items),
-        )
-    else:
-        token_usage = TokenUsageSummary()
+    input_values = [item.input_tokens for item in results if item.input_tokens is not None]
+    output_values = [
+        item.output_tokens for item in results if item.output_tokens is not None
+    ]
+    total_values = [item.total_tokens for item in results if item.total_tokens is not None]
+    cases_with_usage = sum(1 for item in results if item.usage_available)
+    cases_without_usage = total_cases - cases_with_usage
+    token_usage = TokenUsageSummary(
+        total_input_tokens=sum(input_values) if input_values else None,
+        total_output_tokens=sum(output_values) if output_values else None,
+        total_tokens=sum(total_values) if total_values else None,
+        cases_with_token_usage=cases_with_usage,
+        cases_without_token_usage=cases_without_usage,
+    )
 
     cost_items = [item.estimated_cost_usd for item in results if item.estimated_cost_usd is not None]
     cost_telemetry = (
@@ -1399,6 +1490,21 @@ def write_batch2_reports(
                         "bounding_region_count": str(item.bounding_region_count),
                         "finding_id": item.finding_id or "",
                         "annotation_status": item.annotation_status,
+                        "usage_available": str(item.usage_available),
+                        "input_tokens": (
+                            "" if item.input_tokens is None else str(item.input_tokens)
+                        ),
+                        "output_tokens": (
+                            "" if item.output_tokens is None else str(item.output_tokens)
+                        ),
+                        "total_tokens": (
+                            "" if item.total_tokens is None else str(item.total_tokens)
+                        ),
+                        "estimated_cost_usd": (
+                            ""
+                            if item.estimated_cost_usd is None
+                            else str(item.estimated_cost_usd)
+                        ),
                         "observation": item.observation,
                     }
                 )
@@ -1471,6 +1577,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Explicit safeguard required before live evaluation against held_out.",
     )
+    parser.add_argument(
+        "--validate-intake",
+        action="store_true",
+        help="Validate dataset intake, provenance, hashes, split isolation, and annotations and emit an intake report.",
+    )
+    parser.add_argument(
+        "--require-complete",
+        action="store_true",
+        help="With --validate-intake, exit non-zero if any planned acquisitions remain uncollected.",
+    )
     return parser
 
 
@@ -1526,15 +1642,38 @@ def _run_batch1_cli(
     return 1 if has_execution_errors else 0
 
 
+def _run_intake_cli(args: argparse.Namespace) -> int:
+    dataset_dir: Path = (
+        args.dataset_dir or args.photos_dir or DEFAULT_BATCH2_DATASET_DIR
+    )
+    manifest_path: Path = args.manifest or (dataset_dir / "manifest.json")
+    output_dir: Path = args.output_dir or (dataset_dir / "reports")
+    report = validate_batch2_intake(
+        dataset_dir=dataset_dir,
+        manifest_path=manifest_path,
+    )
+    report_path = write_intake_report(report, output_dir)
+    print(format_intake_summary(report))
+    print(f"Intake report: {report_path}")
+    if not report.integrity_passed:
+        return 1
+    if args.require_complete and report.remaining_needed_count > 0:
+        return 1
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     analyzer: Any | None = None,
     service: VisionAnalysisService | None = None,
 ) -> int:
-    """Execute Batch 1 or Batch 2 evaluation, write JSON/CSV reports, and summarize."""
+    """Execute Batch 1 evaluation, Batch 2 evaluation, or Batch 2 intake validation."""
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.validate_intake:
+        return _run_intake_cli(args)
 
     is_batch2 = args.dataset_dir is not None or args.split is not None
     if not is_batch2:

@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/token-usage.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python-and-json-transport",
+  "x-notes": "Optional telemetry. Unavailable values remain null (never fabricated zeros). When component counts exist, total_token_count >= (input_token_count or 0) + (output_token_count or 0).",
+  "description": "Optional token usage and verified cost telemetry for an analysis job.",
+  "properties": {
+    "input_token_count": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Input Token Count"
+    },
+    "output_token_count": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Token Count"
+    },
+    "total_token_count": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Total Token Count"
+    },
+    "cost_usd": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cost Usd"
+    }
+  },
+  "title": "TokenUsage",
+  "type": "object"
+}

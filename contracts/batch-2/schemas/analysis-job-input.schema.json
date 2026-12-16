@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/analysis-job-input.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python",
+  "x-notes": "In-process Python contract passed by the backend worker to VisionAnalysisService.analyze_job(). EvidenceInput.image_bytes and ReferenceImageInput.image_bytes carry raw Python bytes loaded from private storage, not JSON strings.",
+  "$defs": {
+    "EvidenceInput": {
+      "description": "Authorized evidence image payload supplied to Batch 2 multi-rule analysis.",
+      "properties": {
+        "evidence_id": {
+          "minLength": 1,
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "image_bytes": {
+          "format": "binary",
+          "minLength": 1,
+          "title": "Image Bytes",
+          "type": "string"
+        },
+        "media_type": {
+          "enum": [
+            "image/jpeg",
+            "image/png",
+            "image/webp"
+          ],
+          "title": "Media Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "image_bytes",
+        "media_type"
+      ],
+      "title": "EvidenceInput",
+      "type": "object"
+    },
+    "ReferenceImageInput": {
+      "description": "Optional approved reference image payload for comparison rules.",
+      "properties": {
+        "reference_image_id": {
+          "minLength": 1,
+          "title": "Reference Image Id",
+          "type": "string"
+        },
+        "image_bytes": {
+          "format": "binary",
+          "minLength": 1,
+          "title": "Image Bytes",
+          "type": "string"
+        },
+        "media_type": {
+          "enum": [
+            "image/jpeg",
+            "image/png",
+            "image/webp"
+          ],
+          "title": "Media Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference_image_id",
+        "image_bytes",
+        "media_type"
+      ],
+      "title": "ReferenceImageInput",
+      "type": "object"
+    }
+  },
+  "description": "Input payload passed by the worker to Batch 2 multi-rule vision analysis.",
+  "properties": {
+    "job_id": {
+      "minLength": 1,
+      "title": "Job Id",
+      "type": "string"
+    },
+    "audit_id": {
+      "minLength": 1,
+      "title": "Audit Id",
+      "type": "string"
+    },
+    "submission_id": {
+      "minLength": 1,
+      "title": "Submission Id",
+      "type": "string"
+    },
+    "submission_version": {
+      "minimum": 1,
+      "title": "Submission Version",
+      "type": "integer"
+    },
+    "rule_id": {
+      "minLength": 1,
+      "title": "Rule Id",
+      "type": "string"
+    },
+    "rule_version": {
+      "minLength": 1,
+      "title": "Rule Version",
+      "type": "string"
+    },
+    "rule_category": {
+      "minLength": 1,
+      "title": "Rule Category",
+      "type": "string"
+    },
+    "rule_criterion": {
+      "minLength": 1,
+      "title": "Rule Criterion",
+      "type": "string"
+    },
+    "required_view": {
+      "minLength": 1,
+      "title": "Required View",
+      "type": "string"
+    },
+    "na_eligible": {
+      "default": false,
+      "title": "Na Eligible",
+      "type": "boolean"
+    },
+    "evidence_items": {
+      "items": {
+        "$ref": "#/$defs/EvidenceInput"
+      },
+      "title": "Evidence Items",
+      "type": "array"
+    },
+    "reference_image": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReferenceImageInput"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "reference_image_required": {
+      "default": false,
+      "title": "Reference Image Required",
+      "type": "boolean"
+    },
+    "prompt_version": {
+      "default": "b2-v1.0",
+      "minLength": 1,
+      "title": "Prompt Version",
+      "type": "string"
+    },
+    "model_name": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model Name"
+    }
+  },
+  "required": [
+    "job_id",
+    "audit_id",
+    "submission_id",
+    "submission_version",
+    "rule_id",
+    "rule_version",
+    "rule_category",
+    "rule_criterion",
+    "required_view"
+  ],
+  "title": "AnalysisJobInput",
+  "type": "object"
+}

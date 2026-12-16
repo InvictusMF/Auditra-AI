@@ -1105,3 +1105,445 @@ def test_multirule_error_taxonomy_and_zero_internal_retries(
     assert result.error_code == expected_error_code
     assert result.retryable is expected_retryable
     assert len(fake_client.interactions.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Missing-object & non-visible bounding region filtering tests (Issue #11 fix)
+# ---------------------------------------------------------------------------
+
+_SIX_RULE_BOUNDING_CASES = [
+    (
+        "rule_counter_unobstructed",
+        "store_operations",
+        False,
+        "Countertop promotional standee is completely absent from the customer approach.",
+        "promotional_standee",
+        "Stacked cardboard boxes obstruct the customer approach path.",
+        "cardboard_boxes",
+    ),
+    (
+        "rule_promo_signage_visible",
+        "brand_merchandising",
+        False,
+        "Required promotional signage is completely absent from the display wall.",
+        "promotional_signage",
+        "Promotional banner is visibly torn and hanging crookedly on the wall.",
+        "torn_promotional_banner",
+    ),
+    (
+        "rule_product_display_organized",
+        "merchandising_display",
+        False,
+        "Product demo display table is completely missing from the inspection bay.",
+        "product_display_table",
+        "Demo phones have tangled security cables across the display shelf.",
+        "tangled_security_cables",
+    ),
+    (
+        "rule_promotional_material_present",
+        "brand_merchandising",
+        False,
+        "No brochure holder or promotional standee is visible in the designated zone.",
+        "brochure_holder",
+        "Promotional tent-card is visibly crushed and tipped over on the counter.",
+        "crushed_tent_card",
+    ),
+    (
+        "rule_inspection_area_clean",
+        "store_hygiene",
+        False,
+        "Designated floor mat is absent and not present in the service bay.",
+        "floor_mat",
+        "Liquid spill and paper trash clutter the customer floor beside the counter.",
+        "liquid_spill",
+    ),
+    (
+        "rule_reference_display_match",
+        "visual_merchandising",
+        True,
+        "Approved end-cap display unit is completely missing compared with the reference.",
+        "end_cap_display",
+        "Header banner on the end-cap display does not match the approved reference.",
+        "mismatched_header_banner",
+    ),
+]
+
+
+def _make_six_rule_job(rule_id: str, category: str, needs_ref: bool) -> AnalysisJobInput:
+    ref = (
+        ReferenceImageInput(
+            reference_image_id="ref-six-1",
+            image_bytes=_B2_SAMPLE_JPEG,
+            media_type="image/jpeg",
+        )
+        if needs_ref
+        else None
+    )
+    return _make_b2_job(
+        rule_id=rule_id,
+        rule_category=category,
+        reference_image=ref,
+        reference_image_required=needs_ref,
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "rule_id",
+        "category",
+        "needs_ref",
+        "absent_obs",
+        "absent_label",
+        "visible_obs",
+        "visible_label",
+    ),
+    _SIX_RULE_BOUNDING_CASES,
+)
+def test_multirule_suppresses_absent_regions_and_preserves_visible_defects_for_all_six_rules(
+    rule_id: str,
+    category: str,
+    needs_ref: bool,
+    absent_obs: str,
+    absent_label: str,
+    visible_obs: str,
+    visible_label: str,
+) -> None:
+    job = _make_six_rule_job(rule_id, category, needs_ref)
+
+    # 1a. Absent target object without structured flags (unstructured fallback catches it)
+    absent_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "observation": absent_obs,
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": absent_label,
+                            "x_min": 0.1,
+                            "y_min": 0.1,
+                            "x_max": 0.6,
+                            "y_max": 0.7,
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+    absent_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=absent_client
+    ).analyze_multirule(job)
+    assert absent_res.finding.processing_status == ProcessingStatus.COMPLETED
+    assert absent_res.finding.proposed_outcome == ProposedOutcome.FAIL
+    assert absent_res.finding.observation == absent_obs
+    assert absent_res.finding.bounding_regions == []
+
+    # 1b. Absent target object with explicit structured flags (object_present=False / absent)
+    structured_absent_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "target_visibility": "absent",
+                    "observation": absent_obs,
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": absent_label,
+                            "x_min": 0.2,
+                            "y_min": 0.2,
+                            "x_max": 0.5,
+                            "y_max": 0.5,
+                            "object_present": False,
+                            "visibility": "absent",
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+    struct_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=structured_absent_client
+    ).analyze_multirule(job)
+    assert struct_res.finding.observation == absent_obs
+    assert struct_res.finding.bounding_regions == []
+
+    # 2. Visible non-compliant object: valid bounding box is preserved
+    visible_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "target_visibility": "visible_violation",
+                    "observation": visible_obs,
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": visible_label,
+                            "x_min": 0.15,
+                            "y_min": 0.2,
+                            "x_max": 0.75,
+                            "y_max": 0.85,
+                            "object_present": True,
+                            "visibility": "visible",
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+    visible_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=visible_client
+    ).analyze_multirule(job)
+    assert visible_res.finding.processing_status == ProcessingStatus.COMPLETED
+    assert visible_res.finding.proposed_outcome == ProposedOutcome.FAIL
+    assert visible_res.finding.observation == visible_obs
+    assert len(visible_res.finding.bounding_regions) == 1
+    assert visible_res.finding.bounding_regions[0].label == visible_label
+
+    # 3. Invalid coordinates on visible violation drop invalid box cleanly without dropping observation
+    invalid_coord_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "target_visibility": "visible_violation",
+                    "observation": visible_obs,
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": visible_label,
+                            "x_min": 0.9,
+                            "y_min": 0.2,
+                            "x_max": 0.3,
+                            "y_max": 0.8,
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+    invalid_coord_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=invalid_coord_client
+    ).analyze_multirule(job)
+    assert invalid_coord_res.finding.processing_status == ProcessingStatus.COMPLETED
+    assert invalid_coord_res.finding.observation == visible_obs
+    assert invalid_coord_res.finding.bounding_regions == []
+
+
+def test_multirule_mixed_absent_and_visible_regions_drops_only_absent() -> None:
+    obs = "Promotional signage is missing from the back wall, while stacked boxes block the counter."
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "observation": obs,
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": "promotional_signage",
+                            "x_min": 0.1,
+                            "y_min": 0.1,
+                            "x_max": 0.4,
+                            "y_max": 0.4,
+                        },
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": "stacked_boxes",
+                            "x_min": 0.5,
+                            "y_min": 0.4,
+                            "x_max": 0.9,
+                            "y_max": 0.9,
+                        },
+                    ],
+                }
+            ),
+        )
+    )
+    res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=fake_client
+    ).analyze_multirule(_make_b2_job(rule_id="rule_promo_signage_visible"))
+
+    assert res.finding.processing_status == ProcessingStatus.COMPLETED
+    assert res.finding.proposed_outcome == ProposedOutcome.FAIL
+    assert res.finding.observation == obs
+    assert [r.label for r in res.finding.bounding_regions] == ["stacked_boxes"]
+
+
+def test_multirule_insufficient_and_ambiguous_unverified_regions_are_suppressed() -> None:
+    cropped_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "insufficient_evidence",
+                    "target_visibility": "insufficient_evidence",
+                    "observation": "Customer floor approach is cropped out of the frame.",
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": "customer_approach",
+                            "x_min": 0.1,
+                            "y_min": 0.6,
+                            "x_max": 0.9,
+                            "y_max": 0.95,
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+    cropped_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=cropped_client
+    ).analyze_multirule(_make_b2_job())
+    assert cropped_res.finding.proposed_outcome == ProposedOutcome.INSUFFICIENT_EVIDENCE
+    assert cropped_res.finding.bounding_regions == []
+    assert "cropped out" in cropped_res.finding.observation.lower()
+
+    ambiguous_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "needs_review",
+                    "observation": "Signage visibility is ambiguous due to harsh glare.",
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": "ambiguous_signage",
+                            "x_min": 0.2,
+                            "y_min": 0.2,
+                            "x_max": 0.7,
+                            "y_max": 0.6,
+                            "visibility": "ambiguous",
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+    ambiguous_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=ambiguous_client
+    ).analyze_multirule(_make_b2_job(rule_id="rule_promo_signage_visible"))
+    assert ambiguous_res.finding.proposed_outcome == ProposedOutcome.NEEDS_REVIEW
+    assert ambiguous_res.finding.bounding_regions == []
+    assert "ambiguous" in ambiguous_res.finding.observation.lower()
+
+
+def test_multirule_extracts_complete_partial_absent_and_invalid_sdk_usage() -> None:
+    from auditra.vision.contracts import TokenUsage
+
+    valid_json = json.dumps(
+        {
+            "proposed_outcome": "pass",
+            "observation": "Counter surface and customer approach are clear.",
+            "evidence_ids": ["ev-b2-1"],
+            "bounding_regions": [],
+        }
+    )
+
+    # 1. Complete Interactions API Usage object
+    complete_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=valid_json,
+            usage=SimpleNamespace(
+                total_input_tokens=410,
+                total_output_tokens=62,
+                total_tokens=472,
+            ),
+        )
+    )
+    complete_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=complete_client
+    ).analyze_multirule(_make_b2_job())
+    assert complete_res.token_usage == TokenUsage(
+        input_token_count=410,
+        output_token_count=62,
+        total_token_count=472,
+        cost_usd=None,
+    )
+
+    # 2. Partially populated usage metadata preserves None without fabricating zeros
+    partial_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=valid_json,
+            usage=SimpleNamespace(
+                total_input_tokens=325,
+                total_output_tokens=None,
+                total_tokens=None,
+            ),
+        )
+    )
+    partial_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=partial_client
+    ).analyze_multirule(_make_b2_job())
+    assert partial_res.token_usage is not None
+    assert partial_res.token_usage.input_token_count == 325
+    assert partial_res.token_usage.output_token_count is None
+    assert partial_res.token_usage.total_token_count is None
+
+    # 3. Missing usage metadata -> None
+    absent_client = _FakeClient(
+        lambda _kw: SimpleNamespace(status="completed", output_text=valid_json)
+    )
+    absent_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=absent_client
+    ).analyze_multirule(_make_b2_job())
+    assert absent_res.token_usage is None
+
+    # 4. Invalid / inconsistent usage metadata must never fail a valid finding
+    for bad_usage in (
+        "unexpected-string-usage",
+        SimpleNamespace(total_input_tokens=-10, total_output_tokens="bad", total_tokens=True),
+        SimpleNamespace(total_input_tokens=200, total_output_tokens=80, total_tokens=100),
+    ):
+        bad_client = _FakeClient(
+            lambda _kw, u=bad_usage: SimpleNamespace(
+                status="completed", output_text=valid_json, usage=u
+            )
+        )
+        res = GeminiVisionAnalyzer(
+            settings=_make_settings(), client=bad_client
+        ).analyze_multirule(_make_b2_job())
+        assert res.finding.processing_status == ProcessingStatus.COMPLETED
+        assert res.finding.proposed_outcome == ProposedOutcome.PASS
+        assert res.token_usage is None
+
+    # 5. GenerateContent-style usage_metadata fallback
+    fallback_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=valid_json,
+            usage=None,
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=250,
+                candidates_token_count=40,
+                total_token_count=290,
+            ),
+        )
+    )
+    fallback_res = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=fallback_client
+    ).analyze_multirule(_make_b2_job())
+    assert fallback_res.token_usage == TokenUsage(
+        input_token_count=250,
+        output_token_count=40,
+        total_token_count=290,
+        cost_usd=None,
+    )

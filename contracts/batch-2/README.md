@@ -323,7 +323,7 @@ See [`examples/analysis-job.json`](examples/analysis-job.json).
 3. **Zero analyzer retries:** Neither `GeminiVisionAnalyzer` nor `VisionAnalysisService` / `MultiRuleVisionAnalyzer` retries Gemini calls internally.
 4. **Authorized bytes only:** Worker loads and SHA-256-verifies only the authorized `evidence_items` bound to the `rule_id` in the submission manifest plus optional `reference_image`.
 
-See [`examples/proposed-finding.json`](examples/proposed-finding.json).
+See [`examples/proposed-finding.json`](examples/proposed-finding.json), [`VISION.md`](VISION.md) (Batch 2 Vision AI schemas, error taxonomy, and examples), and [`COMPATIBILITY.md`](COMPATIBILITY.md) (Python-to-frontend DTO audit).
 
 ---
 

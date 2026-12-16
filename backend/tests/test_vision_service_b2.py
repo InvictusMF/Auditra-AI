@@ -689,3 +689,129 @@ def test_service_handles_missing_credentials_malformed_schema_and_internal_error
     assert crash_res.finding.proposed_outcome is None
     assert crash_res.error_code == "internal_error"
     assert crash_res.retryable is False
+
+
+def test_service_suppresses_absent_object_bounding_regions_while_keeping_observation() -> None:
+    obs = "Required promotional signage is completely absent from the display wall."
+
+    class _HallucinatedAbsentBoxAnalyzer:
+        def analyze_multirule(
+            self,
+            job: AnalysisJobInput,
+            *,
+            quality_warnings: Sequence[QualityWarning] = (),
+        ) -> AnalysisJobResult:
+            return AnalysisJobResult(
+                finding=ProposedFindingV2(
+                    finding_id="fnd_absent_box",
+                    job_id=job.job_id,
+                    audit_id=job.audit_id,
+                    rule_id=job.rule_id,
+                    submission_id=job.submission_id,
+                    submission_version=job.submission_version,
+                    evidence_ids=["ev-svc-1"],
+                    processing_status=ProcessingStatus.COMPLETED,
+                    proposed_outcome=ProposedOutcome.FAIL,
+                    observation=obs,
+                    bounding_regions=[
+                        BoundingRegion(
+                            evidence_id="ev-svc-1",
+                            label="promotional_signage",
+                            x_min=0.1,
+                            y_min=0.1,
+                            x_max=0.6,
+                            y_max=0.5,
+                        )
+                    ],
+                    quality_warnings=list(quality_warnings),
+                    model_name="gemini-4-hydrogen",
+                    prompt_version=job.prompt_version,
+                    completed_at=datetime.now(timezone.utc),
+                ),
+                error_code=None,
+                retryable=False,
+                latency_ms=3,
+            )
+
+    service = VisionAnalysisService(
+        settings=_make_settings(),
+        analyzer=_HallucinatedAbsentBoxAnalyzer(),
+    )
+    result = service.analyze_job(_make_job(rule_id="rule_promo_signage_visible"))
+
+    assert result.finding.processing_status == ProcessingStatus.COMPLETED
+    assert result.finding.proposed_outcome == ProposedOutcome.FAIL
+    assert result.finding.observation == obs
+    assert result.finding.bounding_regions == []
+
+
+def test_service_propagates_token_usage_from_gemini_and_sanitizes_invalid_telemetry() -> None:
+    from auditra.vision.contracts import TokenUsage
+
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "pass",
+                    "observation": "Clear checkout counter.",
+                    "evidence_ids": ["ev-svc-1"],
+                    "bounding_regions": [],
+                }
+            ),
+            usage=SimpleNamespace(
+                total_input_tokens=512,
+                total_output_tokens=48,
+                total_tokens=560,
+            ),
+        )
+    )
+    service = VisionAnalysisService(
+        settings=_make_settings(),
+        analyzer=GeminiVisionAnalyzer(settings=_make_settings(), client=fake_client),
+    )
+    res = service.analyze_job(_make_job())
+    assert res.finding.processing_status == ProcessingStatus.COMPLETED
+    assert res.token_usage == TokenUsage(
+        input_token_count=512,
+        output_token_count=48,
+        total_token_count=560,
+        cost_usd=None,
+    )
+
+    # Corrupted token_usage emitted by a custom analyzer does not crash or fail the finding
+    class _CorruptUsageAnalyzer:
+        def analyze_multirule(
+            self,
+            job: AnalysisJobInput,
+            *,
+            quality_warnings: Sequence[QualityWarning] = (),
+        ) -> AnalysisJobResult:
+            return AnalysisJobResult.model_construct(
+                finding=ProposedFindingV2(
+                    finding_id="fnd_corrupt_usage",
+                    job_id=job.job_id,
+                    audit_id=job.audit_id,
+                    rule_id=job.rule_id,
+                    submission_id=job.submission_id,
+                    submission_version=job.submission_version,
+                    evidence_ids=["ev-svc-1"],
+                    processing_status=ProcessingStatus.COMPLETED,
+                    proposed_outcome=ProposedOutcome.PASS,
+                    observation="Clear counter.",
+                    quality_warnings=list(quality_warnings),
+                    model_name="gemini-4-hydrogen",
+                    prompt_version=job.prompt_version,
+                    completed_at=datetime.now(timezone.utc),
+                ),
+                error_code=None,
+                retryable=False,
+                latency_ms=2,
+                token_usage={"input_token_count": -99},
+            )
+
+    safe_res = VisionAnalysisService(
+        settings=_make_settings(), analyzer=_CorruptUsageAnalyzer()
+    ).analyze_job(_make_job())
+    assert safe_res.finding.processing_status == ProcessingStatus.COMPLETED
+    assert safe_res.token_usage is None
