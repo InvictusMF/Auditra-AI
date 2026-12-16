@@ -90,7 +90,11 @@ def _verify_auditor_lock_ownership(
     user_id: str,
 ) -> None:
     """Revalidate fresh account status and auditor assignment under PostgreSQL row lock."""
-    fresh_account = session.get(Account, user_id)
+    fresh_account = session.execute(
+        select(Account)
+        .where(Account.user_id == user_id)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     if fresh_account is None or fresh_account.status != "active":
         raise ApiError(
             status.HTTP_401_UNAUTHORIZED,
@@ -370,7 +374,10 @@ def record_human_rule_decision(
     _authorize_assigned_auditor_mutation(session, audit_id=audit_id, auth=auth)
 
     locked_audit = session.execute(
-        select(Audit).where(Audit.audit_id == audit_id).with_for_update()
+        select(Audit)
+        .where(Audit.audit_id == audit_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if locked_audit is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit not found.")
@@ -734,7 +741,10 @@ def complete_audit_review(
     _authorize_assigned_auditor_mutation(session, audit_id=audit_id, auth=auth)
 
     locked_audit = session.execute(
-        select(Audit).where(Audit.audit_id == audit_id).with_for_update()
+        select(Audit)
+        .where(Audit.audit_id == audit_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if locked_audit is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit not found.")

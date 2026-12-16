@@ -143,7 +143,11 @@ def _verify_dealer_lock_ownership(
     user_id: str,
 ) -> None:
     """Revalidate active account and outlet dealer ownership under PostgreSQL row locks."""
-    fresh_account = session.get(Account, user_id)
+    fresh_account = session.execute(
+        select(Account)
+        .where(Account.user_id == user_id)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     if fresh_account is None or fresh_account.status != "active":
         raise ApiError(
             status.HTTP_401_UNAUTHORIZED,
@@ -154,6 +158,7 @@ def _verify_dealer_lock_ownership(
         select(Outlet)
         .where(Outlet.outlet_id == locked_audit.outlet_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if (
         locked_outlet is None
@@ -178,6 +183,7 @@ def _get_or_create_active_draft(
             select(Submission)
             .where(Submission.audit_id == audit.audit_id, Submission.status == "draft")
             .order_by(Submission.submission_version.desc())
+            .execution_options(populate_existing=True)
         )
         .scalars()
         .first()
@@ -557,7 +563,10 @@ def revise_audit_deadline(
         )
 
     audit = session.execute(
-        select(Audit).where(Audit.audit_id == audit_id).with_for_update()
+        select(Audit)
+        .where(Audit.audit_id == audit_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if audit is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit not found.")
@@ -624,6 +633,7 @@ def reassign_auditor(
         select(Audit)
         .where(Audit.audit_id == audit_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if audit is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit not found.")
@@ -755,6 +765,7 @@ def get_dealer_draft(
             select(Submission)
             .where(Submission.audit_id == audit.audit_id, Submission.status == "draft")
             .order_by(Submission.submission_version.desc())
+            .execution_options(populate_existing=True)
         )
         .scalars()
         .first()
@@ -786,7 +797,10 @@ def save_dealer_draft(
         )
 
     locked_audit = session.execute(
-        select(Audit).where(Audit.audit_id == audit_id).with_for_update()
+        select(Audit)
+        .where(Audit.audit_id == audit_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one()
     _verify_dealer_lock_ownership(session, locked_audit=locked_audit, user_id=auth.account.user_id)
     if locked_audit.status not in _DEALER_EDITABLE_STATUSES:
@@ -1034,6 +1048,7 @@ def upload_dealer_draft_evidence(
             select(AuditRule)
             .where(AuditRule.audit_id == audit_id, AuditRule.rule_id == cleaned_rule_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if locked_rule is None:
             raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit rule not found.")
@@ -1142,7 +1157,10 @@ def submit_dealer_audit(
     )
 
     locked_audit = session.execute(
-        select(Audit).where(Audit.audit_id == audit_id).with_for_update()
+        select(Audit)
+        .where(Audit.audit_id == audit_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one()
     _verify_dealer_lock_ownership(session, locked_audit=locked_audit, user_id=auth.account.user_id)
 
@@ -1461,6 +1479,7 @@ def upload_rule_evidence(
             select(AuditRule)
             .where(AuditRule.audit_id == audit_id, AuditRule.rule_id == rule_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if locked_rule is None:
             raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit rule not found.")

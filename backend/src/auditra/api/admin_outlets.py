@@ -297,7 +297,10 @@ def archive_outlet(
     """Archive an outlet only when zero incomplete audits remain."""
     del payload
     outlet = session.execute(
-        select(Outlet).where(Outlet.outlet_id == outlet_id).with_for_update()
+        select(Outlet)
+        .where(Outlet.outlet_id == outlet_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if outlet is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Outlet not found.")
