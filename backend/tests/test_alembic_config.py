@@ -40,3 +40,13 @@ def test_alembic_offline_uses_effective_fastapi_database_url(monkeypatch) -> Non
         assert get_settings().database_url == override_url
     finally:
         get_settings.cache_clear()
+
+
+def test_settings_accepts_both_comma_separated_and_json_origin_lists(monkeypatch) -> None:
+    from auditra.config import Settings
+
+    monkeypatch.setenv("AUDITRA_CORS_ORIGINS", "https://app.example.com, http://localhost:3000/")
+    monkeypatch.setenv("AUDITRA_TRUSTED_ORIGINS", '["https://app.example.com/", "http://localhost:3000"]')
+    settings = Settings()
+    assert settings.cors_origins == ["https://app.example.com", "http://localhost:3000"]
+    assert settings.trusted_origins == ["https://app.example.com", "http://localhost:3000"]

@@ -358,10 +358,10 @@ uv run python -m auditra.vision.evaluate --dataset-dir evaluation\batch2_pilot -
 uv run python -m auditra.vision.evaluate --photos-dir evaluation\batch2_pilot --split dev --live
 ```
 
-- Supported CLI flags in `auditra.vision.evaluate`: `--dataset-dir`, `--photos-dir`, `--split {dev,held_out,all}`, `--manifest`, `--output-dir`, `--prompt-version`, `--model-name`, `--live`, and `--confirm-held-out`.
-- Generated reports (`evaluation_results.json` and `evaluation_results.csv` in `--output-dir` or `<dataset_dir>\reports\`) report `dev` and `held_out` metrics separately without blending splits, exclude provider/processing errors from accuracy, and include 4-outcome confusion matrices, binary FP/FN definitions, latency (`avg_latency_ms`, `median_latency_ms`), and optional SDK token/cost telemetry.
+- Supported CLI flags in `auditra.vision.evaluate`: `--dataset-dir`, `--photos-dir`, `--split {dev,held_out,all}`, `--manifest`, `--output-dir`, `--prompt-version`, `--model-name`, `--review-methodology {dual_reviewer,single_reviewer}`, `--unpaid-tier`, `--checkpoint-path`, `--resume`, `--rpm-limit`, `--min-interval-seconds`, `--max-requests`, `--freeze-config-path`, `--live`, and `--confirm-held-out`.
+- Generated reports (`evaluation_results.json` and `evaluation_results.csv` in `--output-dir` or `<dataset_dir>\reports\`) report `dev` and `held_out` metrics separately without blending splits, declare `review_methodology` and `methodology_limitations` explicitly, exclude provider/processing errors from accuracy, and include 4-outcome confusion matrices, binary FP/FN definitions, latency (`avg_latency_ms`, `median_latency_ms`), and optional SDK token/cost telemetry.
 
-6. **Private dataset archive intake & blinded dual-annotator reconciliation (external to Git):**
+6. **Private dataset archive intake & single-reviewer / optional dual-annotator reconciliation (external to Git):**
 
 ```powershell
 # Validate private ZIP/CSV + optional requirements XLSX without writing files:
@@ -370,14 +370,19 @@ uv run python -m auditra.vision.mahindra_intake --zip-path <PATH_TO_PRIVATE_ZIP>
 # Write pseudonymized dev/held_out split and blinded annotator sheets outside all Git worktrees:
 uv run python -m auditra.vision.mahindra_intake --zip-path <PATH_TO_PRIVATE_ZIP> --xlsx-path <PATH_TO_XLSX> --output-dir <PRIVATE_OUT_DIR>
 
-# Validate independent annotator submissions or near-duplicate adjudication CSVs:
+# Validate annotator submissions or near-duplicate adjudication CSVs:
 uv run python -m auditra.vision.mahindra_intake --validate-annotations --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1>
 uv run python -m auditra.vision.mahindra_intake --validate-duplicates --output-dir <PRIVATE_OUT_DIR> --duplicates-csv <DUP_CSV>
 
-# Record provisional dev single-reviewer ground truth (held_out remains blocked until Reviewer 2 reconciles):
-uv run python -m auditra.vision.mahindra_intake --apply-single-reviewer --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1>
+# Combine initial (84-case) and supplemental (41-case) reviewer CSVs into one 125-case reviewer CSV:
+uv run python -m auditra.vision.mahindra_intake --output-dir <PRIVATE_OUT_DIR> --combine-batches --primary-csv <PRIMARY_CSV> --supplemental-csv <SUPP_CSV> --combined-csv <COMBINED_CSV>
 
-# Compute inter-annotator agreement (Cohen's Kappa) and reconcile completed dual reviews before consented live evaluation:
+# Record provisional dev single-reviewer ground truth (held_out stays locked for dual-reviewer default),
+# OR explicitly record approved single-reviewer Batch 2 methodology across dev and held_out:
+uv run python -m auditra.vision.mahindra_intake --apply-single-reviewer --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1>
+uv run python -m auditra.vision.mahindra_intake --apply-single-reviewer --single-reviewer-methodology --cloud-processing-authorized --permission-reference "<PERMISSION_REF>" --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1>
+
+# Optional dual-reviewer workflow: inter-annotator agreement (Cohen's Kappa) and blinded reconciliation:
 uv run python -m auditra.vision.mahindra_intake --agreement-report --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1> --annotator2-csv <SHEET_2>
 uv run python -m auditra.vision.mahindra_intake --reconcile --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1> --annotator2-csv <SHEET_2>
 ```

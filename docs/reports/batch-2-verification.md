@@ -1,228 +1,143 @@
-# Auditra AI — Batch 2 Combined Verification & Requirement Audit Matrix (`#9`, `#10`, `#11`)
+# Auditra AI — Batch 2 Final Verification, Evaluation Audit & Closeout Matrix
 
-- **Replacement PR Branch:** `fix/b2-faaiz-final-completion`
-- **Target Branch:** `InvictusMF/Auditra-AI:main` (`6d46be0b17b94c691c789142a75b25964b00dff9`)
-- **Superseded PR:** `#15` (`veerbora019-star:fix/b2-vision-evaluation-completion`, head `ba0d19f4fe958c80534c7f384803ec0ff788cccf`, incorporated via cherry-pick `8eac402` with attribution)
+- **Verification Branch:** `fix/b2-final-evaluation-and-closure`
+- **Base (`origin/main`):** `3d2547c2369205ba625314d3c3c15aedcf76ece6` (PR `#17` merged; follows PR `#16` at `7900610`)
+- **Active PR:** `#18` (Targeting `main`, `Closes #11`; issues `#9` and `#10` remain closed from `#12`, `#13`, `#14`, `#16`, `#17`)
+- **Approved Evaluation Methodology:** **Batch 2 Single Human Reviewer** (designated reviewer: Uchit Bhirud across `84` original + confirmed `41` supplemental = `125` cases on `111` selected photos; optional dual-reviewer support preserved cleanly)
 - **Contributors Credited:**
-  - **Uchit Bhirud (`@uchitbhirud2007-boop`):** Backend Issue `#10` (PR `#14` merged on `main`)
-  - **Veer Bora (`@veerbora019-star`):** Vision AI Issue `#11` (PR `#13` merged on `main` & PR `#15`)
-  - **Faaiz Ansari (`@InvictusMF`):** Frontend Issue `#9` (PR `#12` merged on `main`), worker/upload integration (`75c2f4c`), and final Batch 2 completion & cross-service verification (`fix/b2-faaiz-final-completion`)
+  - **Uchit Bhirud (`@uchitbhirud2007-boop`):** Backend Issue `#10` and designated human evaluator across all `125` Batch 2 dataset cases (`84` original + `41` confirmed supplemental).
+  - **Veer Bora (`@veerbora019-star`):** Vision AI Issue `#11` (`backend/src/auditra/vision/`).
+  - **Faaiz Ansari (`@InvictusMF`):** Frontend Issue `#9` (`apps/web/`), concurrency/config/single-reviewer/intake implementation fixes, cross-service integration, and closeout audit.
 
 ---
 
-## 1. Executive Summary & Final Verification Counts
+## 1. Status Classification Across Verification Dimensions
 
-All Batch 2 software modules across Next.js (`apps/web/`), FastAPI & PostgreSQL (`backend/`), standalone PostgreSQL job worker (`auditra.worker`), unified multi-rule Vision AI (`auditra.vision`), and reusable private dealership dataset intake (`auditra.vision.mahindra_intake`) have been integrated and verified together on `fix/b2-faaiz-final-completion`:
-
-| Suite / Check | Scope & Environment | Observed Result |
+| Dimension | Verdict | Exact Observed Scope |
 |---|---|---|
-| `uv run --locked pytest -v` | Full backend suite against isolated loopback PostgreSQL `18.6` (`AUDITRA_GEMINI_API_KEY=''`) | **269 passed, 0 failed, 0 skipped** (`6` Starlette `HTTP_422_UNPROCESSABLE_ENTITY` deprecation warnings in `147.54s`) |
-| Fresh & Upgrade Migrations | Separate disposable PG databases (`base -> 20261215_0003` + `seed` idempotency; `20261214_0002 -> 20261215_0003` with seeded Batch 1 + WebP) | **Passed** (`alembic heads/current = 20261215_0003 (head)`, `1` WebP row & SHA-256 preserved byte-for-byte) |
-| Isolated `--no-dev` Boot | Separate venv (`uv sync --locked --no-dev --python 3.12`) running live `uvicorn auditra.main:app` + `python -m auditra.worker --once` | **Passed** (`/health/live -> 200 live`, `/health/ready -> 200 ready`, `worker --once -> exit 0`) |
-| `vision.contracts` Import Isolation | `import auditra.vision.contracts` asserting zero FastAPI/SQLAlchemy/`google.genai`/storage imports | **Passed** (`AnalysisJobInput AnalysisJobResult`) |
-| `apps/web` Unit/Contract Tests | `npm.cmd test` (`11` suites) | **43/43 passed, 0 failed** |
-| `apps/web` Lint, Typecheck & Build | `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd run build` | **Passed** (`0` ESLint errors, `0` TS errors, `20` routes compiled cleanly) |
-| `apps/web` Playwright Stub Suite | `npm.cmd run test:e2e` across `360`, `375`, `768`, `1366`, `1920` px + `axe-core` + `America/New_York` TZ | **9/9 passed** |
-| Real Cross-Service Chromium E2E | Live `Chrome` -> `Next.js` (`/api/proxy`) -> `FastAPI` -> `PostgreSQL 18.6` -> `auditra.worker --once` (ONLY `google.genai.Client` transport mocked) | **Passed** (`dark.png` `too_dark` warning, **`8,863,605`-byte (`8.45 MiB`)** PNG upload, 20/20 replace via `replace_evidence_id`, `202` submit, worker finding polling + bounding overlay, override, retake v2, `complete-review`, `204` logout) |
-| `evaluate --validate-intake` | Committed synthetic scaffold (`backend/evaluation/batch2_pilot`) | **Passed** (`6` valid synthetic `dev` seeds, `75` planned real slots tracked honestly as `needed`) |
-| Private Dealership Sample Intake | Reusable `auditra.vision.mahindra_intake` run locally on external ZIP + requirements `.xlsx` (output kept strictly outside Git) | **Passed** (`165/165` valid JPEGs, `0` duplicates, `dev` `84` / `held_out` `81`, `0` leakage, `84` balanced pending cases + blinded dual-annotator sheets generated; human annotation & live Gemini permission pending) |
+| **Code & Automated Test Coverage** | **PASS** | `283/283` backend pytest tests, `43/43` web unit/contract tests, ESLint, TypeScript, Next.js production build (`20` routes), `9/9` Playwright fixture E2E tests, `uv lock --check`, `vision/contracts.py` isolated import check, synthetic `batch2_pilot --validate-intake`. |
+| **Local Cross-Service Integrated Behavior** | **PASS** | Live `Chromium` -> `Next.js next start` (`/api/proxy`) -> `FastAPI` (`--no-dev`/production env flags) -> `PostgreSQL 18.6` -> standalone `auditra.worker --once` (external `google.genai.Client` transport mocked). Includes exact `10,485,760`-byte PNG upload/download (`201`/`200`), `10,485,761`-byte rejection (`413`), non-blocking quality warnings, retake v2 + `complete-review`, account-disable immediate `401`, FastAPI restart persistence, `204` logout, responsive `360`–`1920` px viewports, two-DB Batch 1 (`20261214_0002`, legacy `image/webp`) -> `head` (`20261215_0003`) migration, and isolated `venv_nodev` boot. |
+| **Hosted Infrastructure Diagnostics (Read-Only)** | **PARTIAL / NOT DEPLOYED** | Public GET probes (`zero mutations`): `https://auditra-ai-tawny.vercel.app/status` returned `HTTP 200`, while `https://auditra-ai-api.onrender.com/health/live` & `/health/ready` timed out (`45s` ceiling) and `https://auditra-ai-tawny.vercel.app/api/proxy/health/live` returned `HTTP 504 Gateway Timeout`. Hosted API & worker changes await deployment from `main` after manual merge. |
+| **Private Dataset & Single-Reviewer Ground Truth** | **PASS (Represented 5 Rules); Rule 6 Untested** | Outside Git: `165` valid unique JPEGs; `111` selected (`56 dev`, `55 held_out`, `0` split leakage); `125/125` cases validated (`64 dev` [`52 pass`, `12 fail`], `61 held_out` [`57 pass`, `4 fail`]); local PII scan blurred `4` faces across `111` EXIF-stripped copies (`criteria_preserved=true`); Uchit supplemental authorship (`41` rows, raw SHA-256 `733518ae...`) recorded separately without modifying raw CSVs; `evaluate --validate-intake` passed (`evaluation_ready=125/125`, `reconciled=0` without fake R2/agreement); `rule_reference_display_match` remains untested (`0/0` approved references). |
+| **Live Gemini Evaluation (`dev` / `held_out`)** | **PASS (Represented 5 Rules, Free Tier `₹0`)** | Authorized Free-Tier run on **`gemini-3.5-flash-lite`** (`prompt_version=b2-v1.0`, `billing=disabled`, `budget_spent_inr=0`, human labels excluded from prompts): completed **`64/64` `dev`** (`31.25%` exact-match, `insufficient_evidence=59.38%`, `P/R/F1=0.50/0.50/0.50`, `126,556` tokens), froze configuration (`685ca581...`), then completed **`61/61` `held_out`** (`29.51%` exact-match, `insufficient_evidence=52.46%`, `P/R/F1=0.0/0.0/0.0` with `TP=0`/`FP=10`/`FN=1`/`TN=18`, `120,647` tokens); `100%` schema compliance and `0` terminal provider failures after checkpoint resumption. |
 
 ---
 
-## 2. Requirement-by-Requirement Audit Matrix (`#9`, `#10`, `#11`)
+## 2. Final Engineering Fixes Implemented on This Branch
 
-### A. Issue `#9` — Frontend Workspaces & Integration (Closed via PR `#12`, Re-verified End-to-End)
-
-| Requirement | Implementation Path | Test / Verification | Observed Outcome | Remaining Gap & Final Fix |
-|---|---|---|---|---|
-| Same-origin proxy (`Cookie`, `X-CSRF-Token`, `Origin`, multipart, multiple `Set-Cookie`, `204`, private binary streams) | `apps/web/src/app/api/proxy/[...path]/route.ts`, `apps/web/src/lib/proxy.ts` | `tests/proxy.test.ts`, live Chromium E2E (`8.45 MiB` PNG, `204` logout) | **Passed** (binary `no-store` + `nosniff`, cookies & CSRF preserved) | None locally; Vercel edge enforces ~4.5 MiB serverless cap (documented in hosting notes). |
-| Session login, single-use `/activate`, password rotation, logout, session restore, zero `localStorage` tokens | `apps/web/src/lib/auth-context.tsx`, `apps/web/src/app/{login,activate,settings/security}/page.tsx` | `tests/auth-session.test.ts`, `tests/api-client.test.ts`, live Chromium E2E | **Passed** (`localStorage === "{}"`, `sessionStorage === "{}"`, session restored on reload) | Fixed no-dev/bootstrap admin flow notes; none in UI. |
-| Admin overview, accounts CRUD, outlets CRUD, immutable checklist publish & clone, IST audit assignment, read-only oversight | `apps/web/src/app/admin/**`, `apps/web/src/lib/datetime.ts` | `tests/datetime.test.ts`, `e2e/auth-and-admin.spec.ts`, live Chromium E2E | **Passed** (created outlet, published v1.0.0 with reference PNG, cloned v1.1.0, assigned frozen snapshot) | Fixed PNG fixture IDAT CRC (`apps/web/e2e/helpers/fixtures.ts`, `auth-and-admin.spec.ts`) so Pillow accepts E2E uploads. |
-| Dealer multi-view upload (JPEG/PNG, `<= 10 MiB`, `<= 20` imgs, warnings, draft save/reload, replace at `20/20`, `202` submit, retake) | `apps/web/src/app/dealer/audits/[auditId]/page.tsx`, `apps/web/src/lib/api.ts`, `apps/web/src/lib/submission-draft.ts` | `tests/evidence-validation.test.ts`, `tests/submission-draft.test.ts`, `tests/api-client.test.ts`, live Chromium E2E | **Passed** (`dark.png` emitted `too_dark`, `20/20` replace returned `201`, draft survived reload, retake v2 submitted `202`) | **Fixed bug:** `uploadDealerEvidenceB2` now forwards `replace_evidence_id` multipart field (`api.ts` + dealer page). |
-| Auditor workspace polling, toggleable normalized bounding overlay, AI confirm/override/manual/N/A/retake, `complete-review`, dealer post-completion visibility | `apps/web/src/app/auditor/audits/[auditId]/page.tsx`, `apps/web/src/components/auditor/AnnotatedEvidenceCanvas.tsx`, `apps/web/src/lib/review-state-b2.ts` | `tests/bounding-overlay.test.ts`, `tests/review-state-b2.test.ts`, live Chromium E2E | **Passed** (polling picked up completed worker finding & `obstructing_cartons` box automatically; override + retake + complete succeeded) | **Fixed bug:** Replaced static `pollCountRef` with state-driven `pollTick` + silent workspace sync on terminal finding arrival. |
-| Responsive layout (`360`, `375`, `768`, `1366`, `1920` px), keyboard nav & `axe-core` accessibility | `apps/web/src/components/shell/AppShell.tsx`, `apps/web/e2e/responsive-a11y.spec.ts` | `npm.cmd run test:e2e` | **Passed** (`0` horizontal overflow, `0` critical/serious `axe-core` violations) | None. |
-| Status cold-start diagnostics preserved | `apps/web/src/app/status/page.tsx`, `apps/web/src/components/ApiStatusPanel.tsx` | Live `/status` check against uvicorn + read-only public probe | **Passed** (`Reachable` + `Ready` locally; hosted Vercel `/status` -> `200`) | None. |
-
-### B. Issue `#10` — Backend Security, Persistence, Worker & Lifecycle (Open; Evidenced & Closing-Eligible via This PR)
-
-| Requirement | Implementation Path | Test / Verification | Observed Outcome | Remaining Gap & Final Fix |
-|---|---|---|---|---|
-| Fresh PG migration (`base -> 20261215_0003`) & Batch 1 -> Batch 2 additive upgrade preserving IDs & legacy WebP bytes | `backend/alembic/versions/*`, `backend/src/auditra/seed.py` | `tests/test_batch2_migrations.py`, `tests/test_seed.py`, standalone two-DB migration verification | **Passed** (`20261214_0002 -> 20261215_0003`, `0` drift, WebP SHA-256 preserved, seed idempotent) | None. |
-| Argon2id passwords, 32-byte SHA-256 token digests, `HttpOnly`/`SameSite=Lax`/`Secure` cookies, CSRF HMAC, `Origin` check, 30m idle / 12h absolute TTL, rate limiting, rotation & revocation, no dev header in prod | `backend/src/auditra/services/auth.py`, `backend/src/auditra/api/auth.py`, `backend/src/auditra/api/dependencies.py` | `tests/test_auth_sessions.py`, `tests/test_authorization.py`, `tests/test_phase3_concurrency_security.py` | **Passed** | None. |
-| RBAC boundaries (`ADMIN` read-only audit oversight, outlet scoping, immediate reassignment revocation, dealer redaction pre-completion) | `backend/src/auditra/api/{admin_*,audits,reviews,evidence}.py` | `tests/test_rbac_isolation.py`, `tests/test_phase3_concurrency_security.py`, `tests/test_audits.py` | **Passed** | None. |
-| Admin management (overview, provisioning/reissue, outlet archive guard, checklist CRUD/publish/clone, frozen snapshot assignment, reassignment & deadline reason) | `backend/src/auditra/api/{admin_accounts,admin_outlets,admin_checklists,audits}.py` | `tests/test_admin_accounts_outlets.py`, `tests/test_checklists_immutability.py`, live E2E | **Passed** | None. |
-| Evidence validation (JPEG/PNG `<= 10 MiB`, `<= 20` unique imgs, replacement, `202` idempotency, durable local `fsync`/SHA-256 & private S3 adapter) | `backend/src/auditra/services/{image_validation,storage}.py`, `backend/src/auditra/api/audits.py` | `tests/test_evidence.py`, `tests/test_submissions_concurrency.py`, `tests/test_durable_storage.py`, `tests/test_storage.py`, live E2E (`8.45 MiB`) | **Passed** (`S3CompatibleEvidenceStorage` verified via `botocore.stub.Stubber`; live external S3 bucket unverified without staging credentials) | Documented S3 staging requirement; no live paid provisioning. |
-| Standalone worker (`SKIP LOCKED`, lease recovery, `claim_token` fencing, max 2 retries, partial retake carry-forward, never overwrite human decision, completion gate) | `backend/src/auditra/worker.py`, `backend/src/auditra/services/jobs.py`, `backend/src/auditra/api/reviews.py` | `tests/test_analysis_jobs_worker.py`, `tests/test_analysis_concurrency.py`, `tests/test_analysis_recovery.py`, `tests/test_audit_lifecycle_retakes.py` | **Passed** | None. |
-| `--no-dev` production install + server/worker startup + Batch 1 regressions | `backend/pyproject.toml`, `backend/uv.lock` | Isolated `venv_nodev` (`uv sync --locked --no-dev --python 3.12`) -> live `uvicorn` `/health/*` + `worker --once`, `tests/test_health.py` | **Passed** | None; pending PR review from `@veerbora019-star` & manual merge (`Closes #10`). |
-
-### C. Issue `#11` — Multi-Rule Vision AI, Quality Diagnostics & Pilot Evaluation (Open; Software Complete, Real Annotation/Consent Pending)
-
-| Requirement | Implementation Path | Test / Verification | Observed Outcome | Remaining Gap & Final Fix |
-|---|---|---|---|---|
-| Isolated `vision/contracts.py` zero web/DB/storage/SDK deps + shared `AnalysisJobInput`/`AnalysisJobResult` boundary | `backend/src/auditra/vision/contracts.py`, `backend/src/auditra/services/vision_boundary.py` | `tests/test_vision_contract.py`, `tests/test_vision_worker_integration.py`, isolated import assert | **Passed** (`AnalysisJobInput AnalysisJobResult` cleanly imported) | None. |
-| Normal `create_app()` upload path uses `assess_image_quality` (`max_image_pixels`), zero Gemini call on upload; normal `AnalysisWorker` / `process_one_job` uses `VisionAnalysisService` | `backend/src/auditra/main.py`, `backend/src/auditra/worker.py`, `backend/src/auditra/services/jobs.py` | `tests/test_vision_worker_integration.py`, live E2E (`dark.png` warning + real worker `--once`) | **Passed** | None. |
-| Six pilot rules, dynamic rules, multi-view photos, approved reference images, missing reference fail-fast, EXIF orientation, `b2-v1.0` prompt injection safety, `retryable` taxonomy | `backend/src/auditra/vision/{rules,prompts,quality,gemini,service}.py` | `tests/test_gemini_vision.py`, `tests/test_multirule_routing.py`, `tests/test_vision_service_b2.py`, `tests/test_image_quality.py` | **Passed** | None. |
-| Absent-object bounding suppression (`"Missing sign"` dropped while retaining legitimate visible defect boxes) | `backend/src/auditra/vision/gemini.py` (`filter_valid_bounding_regions`) | `test_multirule_suppresses_missing_sign_label_and_retains_visible_defect_in_mixed_scene` | **Passed** | Added dedicated `"Missing sign"` + mixed-scene defect test (`test_gemini_vision.py`). |
-| Token & cost telemetry (`total_tokens=345`, `None`, `0.0`, supplied `> 0`) in JSON & CSV | `backend/src/auditra/vision/gemini.py`, `backend/src/auditra/vision/evaluate.py` | `test_batch2_token_usage_telemetry_end_to_end_json_and_csv`, `test_evaluate_reports_zero_and_supplied_cost_telemetry_in_json_and_csv` | **Passed** | Added explicit `0.0` vs `0.00125` cost telemetry test (`test_gemini_evaluation.py`). |
-| Private sample archive intake, mapping (`7 -> 6`), `dev`-only quality diagnostics, 75-slot reassessment, blinded dual-annotator sheets & reconciliation | `backend/src/auditra/vision/mahindra_intake.py` | `tests/test_mahindra_intake.py` + private archive execution (outside Git) | **Passed (Intake & Blinded Setup)** | **Gap keeping `#11` open (`Related to #11`):** Independent blinded dual human annotations on the 84 mapped real cases + explicit cloud-transmission approval / live held-out Gemini run are still pending. |
+1. **Row-Lock Concurrency Consistency (`backend/src/auditra/api/{audits,reviews,admin_outlets}.py`):**
+   - Added `.execution_options(populate_existing=True)` on `.with_for_update()` and revalidated auth `Account` lock queries so pre-loaded SQLAlchemy identity-map objects cannot return stale snapshots during concurrent submissions.
+2. **Production Origin Environment Parsing (`backend/src/auditra/config.py`, `tests/test_alembic_config.py`, `backend/.env.example`):**
+   - Annotated `cors_origins` and `trusted_origins` with `pydantic_settings.NoDecode` so comma-separated origins parse cleanly in `--no-dev` / Render / worker deployments.
+3. **Single-Reviewer Batch 2 Support & Dual-Reviewer Safeguards (`backend/src/auditra/vision/{evaluate,intake,mahindra_intake}.py`, `tests/test_mahindra_intake.py`):**
+   - Added explicit `review_methodology: Literal["dual_reviewer", "single_reviewer"] = "dual_reviewer"` across `Batch2Manifest`, `validate_batch2_dataset`, `run_batch2_evaluation`, `validate_batch2_intake`, and CLI flags (`--review-methodology`, `--single-reviewer-methodology`, `--cloud-processing-authorized`, `--permission-reference`).
+   - Preserved dual-reviewer strictness as the default while enabling verified `annotated_single` evaluation on both `dev` and `held_out` when `single_reviewer` is explicitly authorized—strictly forbidding fabrication of `annotator_2`, `"agree"`, or reconciliation metadata.
+   - Standardized canonical `strip().casefold()` reviewer/adjudicator ID validation across `mahindra_intake.py`, `intake.py`, and `evaluate.py`, added atomic JSON/CSV writes + private backups + stale-reconciliation archiving, preserved `dev` provisional labels on partial runs, and added `--combine-batches` (`--primary-csv`, `--supplemental-csv`, `--combined-csv`).
+4. **Free-Tier Throttling, Checkpointing, Freeze, Unpaid-Service Gate & Redaction Verification (`evaluate.py`, `mahindra_intake.py`, `tests/test_{gemini_evaluation,mahindra_intake}.py`):**
+   - Added `--rpm-limit`, `--min-interval-seconds`, atomic `--checkpoint-path` / `--resume` skipping completed cases without duplicate calls, immediate clean stop on `quota_exhausted`/`auth_error`/`--max-requests`, `--freeze-config-path` verification across `dev` -> `held_out`, and `--unpaid-tier` fail-closed preflight (`unpaid_service_permitted`).
+   - Added `prepare_redacted_evaluation_copies()` verifying EXIF/ICC stripping (`111/111` clean stripped private copies verified locally outside Git), normalized pixel redaction masks, and preserved image quality/criteria.
 
 ---
 
-## 3. Database Migration, Seed & Production `--no-dev` Verification
+## 3. Single-Reviewer Methodology, Rule Coverage & Limitations
 
-1. **Fresh Database (`auditra_b2_fresh_test`, PG `18.6` loopback port `5439`):**
-   - `alembic heads` -> `20261215_0003 (head)`
-   - `alembic upgrade head` -> `20261215_0003 (head)`
-   - `python -m auditra.seed` run x2 -> idempotent (`0` duplicates).
-2. **Additive Upgrade (`auditra_b2_mig_test`, PG `18.6` loopback port `5439`):**
-   - Migrated to genuine Batch 1 revision `20261214_0002`, seeded linked company/outlet/checklist/audit/rule rows + legacy `image/webp` evidence (`ev_b1_webp`), then executed `alembic upgrade head` -> `20261215_0003 (head)`.
-   - Verified post-upgrade row counts (`1/1`), foreign keys, and exact WebP SHA-256 (`4c64343603b9613127b1a607dd21f60cd2c3e7af5ffd12f7c2ba8bd9dd6c3485`) preservation.
-3. **Production `--no-dev` Boot (`UV_PROJECT_ENVIRONMENT=<isolated>\venv_nodev`):**
-   - `uv sync --locked --no-dev --python 3.12`
-   - `uvicorn auditra.main:app` -> `GET /health/live` (`{"status": "live", "service": "auditra-api", "version": "0.1.0"}`), `GET /health/ready` (`{"status": "ready", "service": "auditra-api", "database": "connected", "detail": null}`).
-   - `python -m auditra.worker --once` -> exited `0`.
+- **Five Represented Rules (Verified Ground Truth Ready):**
+  1. `rule_counter_unobstructed` (`11 dev`, `14 held_out` = `25`)
+  2. `rule_promo_signage_visible` (`16 dev`, `16 held_out` = `32`)
+  3. `rule_product_display_organized` (`10 dev`, `8 held_out` = `18`)
+  4. `rule_promotional_material_present` (`7 dev`, `7 held_out` = `14`)
+  5. `rule_inspection_area_clean` (`20 dev`, `16 held_out` = `36`)
+- **Sixth Rule (`rule_reference_display_match`) — Untested (`0/0`):**
+  - Requires `reference_image_required=True` client-approved baseline photographs per display fixture/campaign zone per split, paired with matching dealer submission views and release permission. No baselines were supplied or fabricated; the rule remains explicitly marked untested.
+- **Methodology & Statistical Limitations:**
+  - Single human reviewer (`reviewer_uchit`) with zero second reviewer, agreement score, Cohen's kappa, or adjudication; confirmation/borderline subjectivity bias is unmeasured.
+  - All `125` raw reviewer CSV rows omitted optional extended metadata columns (`known_visual_limitations`, `quality_observations`, `reviewer_attestation`, `brief_or_minimal_supporting_evidence`), recorded honestly in ground-truth reports without altering original raw files.
+  - `held_out` exhibits high class imbalance (`57 pass` vs. `4 fail`), giving wide variance on `fail`-class precision, recall, and F1.
 
 ---
 
-## 4. Sanitized Representative Live Cross-Service Payloads (Redacted)
+## 4. Verification Matrix & Commands Executed
 
-Captured from the live cross-service PostgreSQL/FastAPI/Next.js/`auditra.worker` run (`google.genai.Client` interactions transport mocked only at SDK boundary; `large_png` upload verified at `8,863,605` bytes = `8.45 MiB`):
+### Backend (`backend/` with isolated Python 3.12 + PostgreSQL `18.6` on `127.0.0.1:5441`, `AUDITRA_GEMINI_API_KEY=''`)
 
-1. **`GET /api/v1/auth/me` & `GET /api/v1/admin/overview`:**
+| Check | Command | Exit | Observed Result |
+|---|---|---|---|
+| Lockfile integrity | `python -m uv lock --check` | `0` | Clean (`64` packages) |
+| Production dependency smoke import | `python -m uv run --locked --no-sync python -c "import boto3, argon2, PIL, pydantic, pytest; print('Backend dependencies OK')"` | `0` | `Backend dependencies OK` |
+| Vision contract isolation | `python -m uv run --locked --no-sync python -c "import sys; import auditra.vision.contracts as c; assert not any(m in sys.modules for m in ('fastapi','sqlalchemy','google.genai','auditra.services.storage')); print(c.AnalysisJobInput.__name__, c.AnalysisJobResult.__name__)"` | `0` | `AnalysisJobInput AnalysisJobResult` |
+| Synthetic intake validator | `python -m uv run --locked --no-sync python -m auditra.vision.evaluate --dataset-dir evaluation/batch2_pilot --validate-intake --output-dir <temp>` | `0` | `Dataset: b2-pilot-v0.1 (incomplete)`, `6` synthetic seed assets valid (`dev`), `75` planned slots tracked honestly as `needed` |
+| Full backend test suite | `python -m uv run --locked --no-sync pytest -v` (isolated `_test` DB) | `0` | **283 passed, 0 failed, 0 skipped** (`7` warnings) in `109.24s` |
+| Two-DB migrations (`base -> head` & `Batch 1 -> head`) | Separate disposable PG DBs: `alembic upgrade head`, `python -m auditra.seed` x2; and `20261214_0002` + Batch 1 WebP -> `20261215_0003` | `0` | `20261215_0003 (head)`, idempotent seed (`14 -> 0`), `1/1` linked rows + `image/webp` SHA-256 preserved (`200 image/webp`) |
+| Isolated `--no-dev` server & worker boot | `uv sync --locked --no-dev --python 3.12` -> live `uvicorn auditra.main:app` + `python -m auditra.worker --once` | `0` | `/health/live` -> `200`, `/health/ready` -> `200`, `X-Auditra-User-Id` -> `401`, `worker --once` -> `exit 0` |
+
+### Frontend (`apps/web/`)
+
+| Check | Command | Exit | Observed Result |
+|---|---|---|---|
+| Unit & contract tests | `npm.cmd test` | `0` | **43 passed, 0 failed, 0 skipped** (`11` suites) |
+| Linter & TypeScript | `npm.cmd run lint` & `npm.cmd run typecheck` | `0` | `0` ESLint errors, `0` TS errors |
+| Production Next.js build | `npm.cmd run build` | `0` | `20` routes compiled cleanly |
+| Playwright fixture E2E | `npm.cmd run test:e2e` | `0` | **9 passed** (`53.5s`) across `360`–`1920` px, `axe-core`, and `America/New_York` TZ |
+
+### Live Integrated Cross-Service E2E (`Chrome` -> `Next.js :3102` -> `FastAPI :8012` -> `PG 18 :5441` -> `auditra.worker`)
+
+- Executed headless Chrome against running `next start`, `--no-dev`/production-mode `uvicorn`, isolated PG `18.6`, and real `auditra.worker --once` (external `google.genai.Client` transport mocked): verified `/status`, `/activate`, password rotation, zero `localStorage`/`sessionStorage`, checklist publish + reference upload (`201`) + clone, exact `10,485,760`-byte PNG upload (`201`) + download (`200`), `10,485,761`-byte `413` rejection, dark/low-res warnings, worker processing (`processed=4` + retake `processed=1`, `provider_unavailable` fallback), bounding overlay, override/NA/retake/`complete-review`, dealer isolation of internal observations, account disable immediate `401`, FastAPI restart persistence, `360`–`1920` px responsiveness + keyboard `Tab`, and `204` logout (`PASS`).
+
+---
+
+## 5. Live Gemini Free-Tier Evaluation Results & Redaction Audit (`gemini-3.5-flash-lite`, `₹0`)
+
+- **Authorization, PII Redaction & Freeze:** Google AI Studio Free Tier (billing disabled, `₹0`) and Mahindra client dataset authorization confirmed prior to transmission. Offline WinRT `FaceDetector` + `OcrEngine` scanned all `111` selected JPEGs (`0` plates/phones/emails, `4` faces blurred); `mahindra_intake.prepare_redacted_evaluation_copies()` produced `111` EXIF/ICC-stripped copies (`exif_headers_remaining=0`, `criteria_preserved=true`, human labels excluded from prompts). Development ran first (`--rpm-limit 6` + `--checkpoint-path`), froze config (`config_fingerprint: 685ca581f03c5f67e3675f41aefb50be8971b814a3f4af650ebc59d22cf4c073`, `manifest_sha256: bca57a3a2bc864322831e38b864ac81f64dcc45bc9e5e635a645a767950f0255`), and `held_out` executed against the frozen config without prompt or threshold tuning.
+- **Aggregate Measured Metrics (`0` duplicate requests; upstream transient `503`/network errors recovered via `--resume` from `13 -> 3 -> 0` on `dev` and `15 -> 2 -> 1 -> 0` on `held_out`):**
+
+| Split | Cases | Exact-Match Accuracy | Binary (`fail` Positive) `TP / TN / FP / FN` | `Precision / Recall / F1` | `insufficient_evidence` / `needs_review` Rate | Schema Success | Latency `Avg / Median` (ms) | Tokens `In / Out / Total` (Cost) |
+|---|---|---|---|---|---|---|---|---|
+| **`dev`** | `64/64` | `31.25%` (`20/64`) | `3 / 17 / 3 / 3` (`n=26`) | `0.5000 / 0.5000 / 0.5000` | `0.5938` (`38/64`) / `0.0` | `1.0` (`2` invalid boxes dropped safely) | `4238.05 / 3382.5` | `119,602 / 6,954 / 126,556` (`N/A`, `₹0`) |
+| **`held_out`** | `61/61` | `29.51%` (`18/61`) | `0 / 18 / 10 / 1` (`n=29`) | `0.0000 / 0.0000 / 0.0000` | `0.5246` (`32/61`) / `0.0` | `1.0` | `5946.10 / 3718.0` | `113,923 / 6,724 / 120,647` (`N/A`, `₹0`) |
+
+- **Per-Rule Accuracy (`dev` / `held_out`):**
+  - `rule_inspection_area_clean`: **`70.0%`** (`14/20`; `P/R/F1=0.6667/0.5000/0.5714`, `insuff=0.15`) / **`68.75%`** (`11/16`; `TN=11`, `FP=1`, `FN=1`, `TP=0`, `insuff=0.1875`).
+  - `rule_promo_signage_visible`: `25.0%` (`4/16`, `insuff=0.6875`) / `18.75%` (`3/16`, `insuff=0.625`).
+  - `rule_promotional_material_present`: `28.57%` (`2/7`, `insuff=0.4286`) / `14.29%` (`1/7`, `TN=1`, `FP=6`, `insuff=0.0`).
+  - `rule_counter_unobstructed`: `0.0%` (`0/11`, `insuff=1.0`) / `21.43%` (`3/14`, `insuff=0.7857`).
+  - `rule_product_display_organized`: `0.0%` (`0/10`, `insuff=1.0`) / `0.0%` (`0/8`, `insuff=1.0`).
+  - `rule_reference_display_match`: **`UNTESTED`** (`0` approved reference baselines).
+- **Measured Diagnostic Finding (No Post-Hoc Held-Out Tuning):** High `insufficient_evidence` rates on retail-counter and product-display rules (`78.6%–100%`) occur because the Batch 2 pilot rule criteria describe retail checkout counters / consumer electronics tables, whereas the showroom photographs show automotive dealership interiors, prompting Gemini to abstain appropriately (`insufficient_evidence`) rather than guess—while the domain-neutral rule `rule_inspection_area_clean` achieves `70.0%` (`dev`) and `68.75%` (`held_out`). Together with severe `held_out` fail sparsity (`4/61` expected `fail`, `0` fail on `rule_counter_unobstructed` and `rule_promotional_material_present`), Batch 3 should specialize rule criteria for automotive showroom contexts and collect balanced non-compliant samples plus approved reference images.
+
+---
+
+## 6. Sanitized Representative JSON Payloads (`<redacted>`)
+
+1. **`POST /api/v1/auth/login` (`ADMIN` session metadata, secrets/CSRF redacted):**
    ```json
    {
-     "auth_me": {
-       "account": {
-         "user_id": "usr_dealer_532cb0759e3a",
-         "email": "<redacted-email>",
-         "role": "DEALER",
-         "status": "active",
-         "outlet_id": "outlet_962c26cad892"
-       },
-       "csrf_token": "<redacted>"
+     "account": {
+       "user_id": "usr_admin_a8bd003fe879",
+       "email": "<redacted-email>",
+       "full_name": "E2E Admin",
+       "role": "ADMIN",
+       "status": "active"
      },
-     "admin_overview": {
-       "total_outlets": 2,
-       "total_assigned_audits": 1,
-       "pending_submissions": 1,
-       "awaiting_review": 0,
-       "overdue_audits": 0,
-       "recent_activity": []
-     }
+     "csrf_token": "<redacted>"
    }
    ```
-2. **`POST /api/v1/audits/{audit_id}/evidence` (Non-Blocking Quality Warning):**
+2. **`GET /api/v1/audits/{audit_id}` & `/history` (Completed post-retake audit state):**
    ```json
    {
-     "evidence_id": "ev_c8ce55e57940406c",
-     "audit_id": "aud_40d3dfe303e6",
-     "rule_id": "rule_counter_unobstructed",
-     "media_type": "image/png",
-     "byte_size": 2828,
-     "private_url": "/api/v1/evidence/ev_c8ce55e57940406c/file",
-     "processing_status": "pending",
-     "quality_warnings": [
-       {
-         "code": "too_dark",
-         "severity": "warning",
-         "guidance": "Retake the photograph with better lighting."
-       }
-     ],
-     "submission_id": "sub_f1192a162730",
-     "submission_version": 1
-   }
-   ```
-3. **`GET /api/v1/audits/{audit_id}/rules/{rule_id}/finding` (Worker Completed Advisory Proposal):**
-   ```json
-   {
-     "finding_id": "fnd_b306f435b7f14890",
-     "job_id": "job_3f50413059c745f2",
-     "audit_id": "aud_40d3dfe303e6",
-     "rule_id": "rule_counter_unobstructed",
-     "submission_id": "sub_f1192a162730",
-     "submission_version": 1,
-     "evidence_ids": ["ev_3bb6f5b2fef246a6"],
-     "processing_status": "completed",
-     "proposed_outcome": "fail",
-     "observation": "Stacked cartons obstruct the counter customer approach in the uploaded frame.",
-     "bounding_regions": [
-       {
-         "evidence_id": "ev_3bb6f5b2fef246a6",
-         "label": "obstructing_cartons",
-         "x_min": 0.15,
-         "y_min": 0.25,
-         "x_max": 0.65,
-         "y_max": 0.78
-       }
-     ],
-     "advisory_only": true,
-     "model_name": "gemini-4-hydrogen",
-     "prompt_version": "b2-v1.0"
-   }
-   ```
-4. **Human Decision (`override_ai`), Retake Request & Retake Resubmission (`submission_version=2`) / Job:**
-   ```json
-   {
-     "submission_latest": {
-       "submission_id": "sub_0652288e63de",
-       "submission_version": 2,
-       "submission_type": "retake"
-     },
-     "rule_2_job": {
-       "job_id": "job_34aaac22dc204c5d",
-       "status": "completed",
-       "attempt_count": 1,
-       "max_attempts": 3,
-       "retryable": false
-     },
-     "rule_1_decision": {
-       "decision_id": "dec_d5c5e89a91124c",
-       "decision_type": "override_ai",
-       "final_outcome": "pass",
-       "reason": "E2E visual verification shows aisle clear on secondary angle.",
-       "is_current": true
-     },
-     "rule_2_retake": {
-       "retake_id": "rtk_af3cd970ecfd44",
-       "rule_id": "rule_reference_display_match",
-       "submission_id": "sub_f1192a162730",
-       "reason": "Display top header partially out of frame.",
-       "status": "resolved",
-       "resolved_submission_id": "sub_0652288e63de"
-     }
+     "audit_id": "aud_85c1adad14fb",
+     "checklist_version": "1.0.0",
+     "status": "review_completed",
+     "total_rules": 3,
+     "ready_rules": 2,
+     "has_open_retake": false,
+     "latest_submission_version": 2,
+     "approved_outcomes_count": 3
    }
    ```
 
 ---
 
-## 5. Anonymized Private Dealership Dataset Intake & Pilot Coverage Status
+## 7. Hosted Constraints & Issue Closing Discipline
 
-Using the new offline validator (`python -m auditra.vision.mahindra_intake`) in a private directory strictly outside Git:
-
-- **Archive & Schema Integrity:** `166` archive entries (`1` manifest CSV + `165` readable `1080x1920` JPEGs), `0` zip-slip/traversal violations, `0` corrupt/orphan/missing files, `165` unique SHA-256 hashes, `0` exact duplicates, `0` near-duplicate `dHash` pairs (`<= 6` Hamming distance), `0` EXIF orientation headers, `55` workbook traceability rows parsed.
-- **Strict Split Isolation (Outlet-Grouped):** `mh_outlet_01 -> dev` (`84` images) and `mh_outlet_02 -> held_out` (`81` images), `0` cross-split leakage.
-- **Honest Mapping & Unverified Source Labels:**
-  - Category distribution: `display_vehicle` (`40`), `interior_showroom` (`37`), `signage` (`20`), `customer_area` (`20`), `exterior_showroom` (`18`), `delivery_vehicle` (`15`), `parking` (`15`).
-  - `84` balanced mapped images selected into the active pending subset (`51` mapped reserves retained; `30` `delivery_vehicle`/`parking` photos explicitly excluded as out-of-pilot automotive scope and deferred to Batch 3).
-  - Raw source labels (`97` good / `68` bad) agreed 165/165 with unverified `gemini_label` columns and were withheld from both models and blinded annotator sheets; zero `good -> pass` auto-mapping was permitted.
-- **75-Slot Reassessment:** **`0 / 75`** filled currently (`63` slots have candidate scenes awaiting blinded dual-annotator review; `12` `rule_reference_display_match` slots remain blocked with zero approved reference baseline images).
-- **`dev`-Only Quality Diagnostics:** `assess_image_quality` checked `84` `dev` photos only, flagging `1` `too_dark` warning (`threshold_change_made=false`).
-- **Live Cloud Evaluation Status:** **Not executed (`permission_status = local_inspection_authorized_cloud_transmission_pending_consent`)**. Exact private `--reconcile` and split-isolated live `auditra.vision.evaluate` commands are prepared outside Git awaiting independent human annotation and explicit cloud upload authorization.
-
----
-
-## 6. Hosted Verification & Deployment Constraints
-
-- **Read-Only Public GET Probes (`timeout=8s`, zero mutations):**
-  - `https://auditra-ai-tawny.vercel.app/status`: `200 OK` (`140 ms`).
-  - `https://auditra-ai-api.onrender.com/health/live`: `200 OK` (`405 ms`) — hosted API responded live, while Batch 2 migrations/worker/env changes still await deployment after merge to `main`.
-- **Hosting Checklist & Limits (`apps/web/docs/batch-2-integration.md`):**
-  - Configure server-only `BACKEND_API_BASE_URL` on Vercel and `AUDITRA_TRUSTED_ORIGINS` + `AUDITRA_COOKIE_SECURE=true` + private S3 storage + standalone `python -m auditra.worker` on Render after `alembic upgrade head`.
-  - **Vercel Payload Ceiling Risk:** Vercel serverless proxies limit uploads to `~4.5 MiB`, whereas fastAPI accepts up to `10 MiB` (`8.45 MiB` verified via local Next proxy). Production deployments requiring `4.5–10 MiB` mobile camera uploads should plan either private short-lived S3 presigned uploads (Batch 3) or containerized Next hosting.
-
----
-
-## 7. Issue Closing Keyword Eligibility
-
-- **`#10` — Eligible for `Closes #10` (contingent on PR review & manual merge):** All substantive backend security, migration, storage, worker, RBAC, and `--no-dev` boot criteria are evidenced with passing tests and isolated proofs; `@veerbora019-star` review is requested alongside `@InvictusMF` final verification.
-- **`#11` — Keep `Related to #11` (DO NOT auto-close yet):** All `#11` software code, quality checks, telemetry, absent-object guards, worker wiring, and private intake tooling are complete and tested; however, real independent blinded dual human annotations and consented live held-out Gemini evaluation remain pending and must not be marked closed prematurely.
+- **Vercel Payload Ceiling vs. Backend Limit:** Local `next start` + FastAPI verified full `10,485,760`-byte uploads via `/api/proxy`; Vercel serverless routes enforce a `~4.5 MiB` body limit. Preserving `10 MiB` mobile uploads cleanly requires container Next hosting or Batch 3 private presigned S3 upload intents.
+- **Issue Status Policy:** Issues `#9` and `#10` remain **CLOSED** on `main` (never emit closing keywords for them). PR `#18` (`Closes #11`) satisfies the revised Batch 2 single-reviewer acceptance criteria and is ready for human peer review and manual merge by `@InvictusMF`.

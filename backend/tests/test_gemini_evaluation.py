@@ -1773,3 +1773,235 @@ def test_batch2_precision_recall_f1_zero_denominators_and_multicase_isolation(
     assert dev_overall.recall == 1.0
     assert dev_overall.f1_score == 1.0
     assert len(ev_report.splits["dev"].results[1].evidence_image_ids) == 2
+
+
+def test_batch2_throttling_checkpoint_resume_freeze_and_unpaid_tier_gate(tmp_path: Path) -> None:
+    ds = tmp_path / "ds_ckpt"
+    _create_jpeg(ds / "dev/s1/a.jpg")
+    _create_jpeg(ds / "held_out/s2/b.jpg")
+    manifest_payload = {
+        "dataset_version": "b2-ckpt-v1",
+        "dataset_status": "complete",
+        "review_methodology": "single_reviewer",
+        "designated_reviewer_id": "reviewer_uchit",
+        "present_image_count": 2,
+        "unpaid_service_permitted": False,
+        "images": [
+            {
+                "image_id": "img_dev_1",
+                "filename": "dev/s1/a.jpg",
+                "scene_id": "s1",
+                "outlet_id": "o1",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "dev",
+                "provenance": "synthetic",
+                "license": "synthetic",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "image_id": "img_ho_1",
+                "filename": "held_out/s2/b.jpg",
+                "scene_id": "s2",
+                "outlet_id": "o2",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "fail",
+                "split": "held_out",
+                "provenance": "synthetic",
+                "license": "synthetic",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": {
+                    **_b2_annotation("fail"),
+                    "annotator_1": {
+                        "annotator_id": "reviewer_uchit",
+                        "label": "fail",
+                        "status": "submitted",
+                    },
+                    "agreement": "not_applicable_single_reviewer",
+                },
+            },
+        ],
+        "test_cases": [
+            {
+                "case_id": "case_dev_1",
+                "split": "dev",
+                "scene_id": "s1",
+                "outlet_id": "o1",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Full counter",
+                "evidence_image_ids": ["img_dev_1"],
+                "expected_outcome": "pass",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "case_id": "case_dev_2",
+                "split": "dev",
+                "scene_id": "s1",
+                "outlet_id": "o1",
+                "rule_id": "rule_inspection_area_clean",
+                "rule_category": "store_hygiene",
+                "rule_criterion": "Area clean",
+                "required_view": "Floor view",
+                "evidence_image_ids": ["img_dev_1"],
+                "expected_outcome": "pass",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "case_id": "case_ho_1",
+                "split": "held_out",
+                "scene_id": "s2",
+                "outlet_id": "o2",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Full counter",
+                "evidence_image_ids": ["img_ho_1"],
+                "expected_outcome": "fail",
+                "annotation_status": "annotated_single",
+                "annotation": {
+                    **_b2_annotation("fail"),
+                    "annotator_1": {
+                        "annotator_id": "reviewer_uchit",
+                        "label": "fail",
+                        "status": "submitted",
+                    },
+                    "agreement": "not_applicable_single_reviewer",
+                },
+            },
+        ],
+    }
+    (ds / "manifest.json").write_text(json.dumps(manifest_payload), encoding="utf-8")
+
+    # Unpaid-tier permission gate blocks live run unless unpaid_service_permitted=True
+    with pytest.raises(ValueError, match="Unpaid Google Gemini API service processing is not confirmed"):
+        run_batch2_evaluation(
+            dataset_dir=ds,
+            split="dev",
+            analyzer=object(),
+            settings=Settings(environment="test"),
+            require_unpaid_tier_permission=True,
+        )
+
+    calls: list[str] = []
+    sleeps: list[float] = []
+    quota_fail_second = {"active": True}
+
+    class _QuotaThenRecoverAnalyzer:
+        def analyze_multirule(self, job, *, quality_warnings=()):
+            from auditra.vision.contracts import AnalysisJobResult, ProposedFindingV2
+
+            cid = job.job_id.removeprefix("eval_job_")
+            calls.append(cid)
+            if cid == "case_dev_2" and quota_fail_second["active"]:
+                return AnalysisJobResult(
+                    finding=ProposedFindingV2(
+                        finding_id=f"fnd_{cid}",
+                        job_id=job.job_id,
+                        audit_id=job.audit_id,
+                        rule_id=job.rule_id,
+                        submission_id=job.submission_id,
+                        submission_version=job.submission_version,
+                        evidence_ids=[ev.evidence_id for ev in job.evidence_items],
+                        processing_status="provider_unavailable",
+                        proposed_outcome=None,
+                        observation="Free tier daily RPD limit reached.",
+                        model_name=job.model_name or "gemini-3.5-flash-lite",
+                        prompt_version=job.prompt_version,
+                    ),
+                    error_code="quota_exhausted",
+                    retryable=False,
+                    latency_ms=10,
+                )
+            expected = "fail" if cid == "case_ho_1" else "pass"
+            return AnalysisJobResult(
+                finding=ProposedFindingV2(
+                    finding_id=f"fnd_{cid}",
+                    job_id=job.job_id,
+                    audit_id=job.audit_id,
+                    rule_id=job.rule_id,
+                    submission_id=job.submission_id,
+                    submission_version=job.submission_version,
+                    evidence_ids=[ev.evidence_id for ev in job.evidence_items],
+                    processing_status="completed",
+                    proposed_outcome=ProposedOutcome(expected),
+                    observation="Measured clean finding.",
+                    model_name=job.model_name or "gemini-3.5-flash-lite",
+                    prompt_version=job.prompt_version,
+                ),
+                error_code=None,
+                retryable=False,
+                latency_ms=10,
+            )
+
+    ckpt = ds / "ckpt_dev.json"
+    freeze = ds / "frozen.json"
+    rep1 = run_batch2_evaluation(
+        dataset_dir=ds,
+        split="dev",
+        analyzer=_QuotaThenRecoverAnalyzer(),
+        settings=Settings(environment="test"),
+        model_name="gemini-3.5-flash-lite",
+        checkpoint_path=ckpt,
+        resume=True,
+        rpm_limit=12,
+        freeze_config_path=freeze,
+        sleep_fn=sleeps.append,
+    )
+    assert rep1.quota_exhausted_stopped is True
+    assert rep1.resumed_from_checkpoint_cases == 0
+    assert rep1.newly_evaluated_cases == 2
+    assert rep1.freeze_config_verified is True
+    assert sleeps == [5.0]  # 60s / 12 RPM between request 1 and request 2
+
+    # Resume after quota reset: case_dev_1 is skipped (zero duplicate call!), only case_dev_2 executes!
+    calls.clear()
+    sleeps.clear()
+    quota_fail_second["active"] = False
+    rep2 = run_batch2_evaluation(
+        dataset_dir=ds,
+        split="dev",
+        analyzer=_QuotaThenRecoverAnalyzer(),
+        settings=Settings(environment="test"),
+        model_name="gemini-3.5-flash-lite",
+        checkpoint_path=ckpt,
+        resume=True,
+        rpm_limit=12,
+        freeze_config_path=freeze,
+        sleep_fn=sleeps.append,
+    )
+    assert rep2.quota_exhausted_stopped is False
+    assert rep2.resumed_from_checkpoint_cases == 1
+    assert rep2.newly_evaluated_cases == 1
+    assert calls == ["case_dev_2"]
+
+    # Held-out refuses a mismatched model against frozen config
+    with pytest.raises(ValueError, match="Frozen config mismatch on 'model_name'"):
+        run_batch2_evaluation(
+            dataset_dir=ds,
+            split="held_out",
+            analyzer=_QuotaThenRecoverAnalyzer(),
+            settings=Settings(environment="test"),
+            model_name="gemini-2.5-flash",
+            freeze_config_path=freeze,
+        )
+
+    # Held-out runs cleanly with identical frozen model/prompt
+    calls.clear()
+    rep_ho = run_batch2_evaluation(
+        dataset_dir=ds,
+        split="held_out",
+        analyzer=_QuotaThenRecoverAnalyzer(),
+        settings=Settings(environment="test"),
+        model_name="gemini-3.5-flash-lite",
+        freeze_config_path=freeze,
+    )
+    assert rep_ho.freeze_config_verified is True
+    assert rep_ho.splits["held_out"].overall.exact_match_accuracy == 1.0
+    assert calls == ["case_ho_1"]

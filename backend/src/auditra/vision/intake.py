@@ -19,6 +19,7 @@ DEFAULT_BATCH2_MANIFEST_PATH = DEFAULT_BATCH2_DATASET_DIR / "manifest.json"
 DEFAULT_INTAKE_REPORT_FILENAME = "intake_validation_report.json"
 
 SplitName = Literal["dev", "held_out"]
+ReviewMethodology = Literal["dual_reviewer", "single_reviewer"]
 LifecycleStage = Literal[
     "needed",
     "collected",
@@ -165,6 +166,7 @@ class Batch2IntakeReport(BaseModel):
     manifest_path: str
     dataset_version: str | None = None
     dataset_status: str | None = None
+    review_methodology: ReviewMethodology = "dual_reviewer"
     planned_image_count: int
     actual_collected_image_count: int
     collected_from_planned_count: int
@@ -348,6 +350,7 @@ def _check_annotation_integrity(
     *,
     entry: dict[str, Any],
     split: Any,
+    review_methodology: ReviewMethodology = "dual_reviewer",
 ) -> tuple[bool, bool, bool, list[tuple[IntakeIssueCategory, str]]]:
     """Return `(annotation_valid, has_submitted_annotation, is_reconciled, problems)`."""
     problems: list[tuple[IntakeIssueCategory, str]] = []
@@ -404,6 +407,58 @@ def _check_annotation_integrity(
         and ann2.get("label") in _VALID_OUTCOMES
     )
 
+    if review_methodology == "single_reviewer":
+        if annotation_status == "reconciled":
+            # Optional dual-reviewer reconciled entry still valid when complete
+            pass
+        elif annotation_status == "annotated_single":
+            if not a1_ok:
+                problems.append(
+                    (
+                        "missing_first_annotator",
+                        "Single-reviewer held-out entry requires a submitted annotator_1 record with annotator_id and label.",
+                    )
+                )
+            elif ann1["label"] != expected_outcome:
+                problems.append(
+                    (
+                        "annotation_overwritten_or_mismatch",
+                        "annotator_1 label differs from expected_outcome.",
+                    )
+                )
+            if ann2 is not None:
+                problems.append(
+                    (
+                        "annotation_overwritten_or_mismatch",
+                        "Single-reviewer held-out entry must not fabricate annotator_2.",
+                    )
+                )
+            if annotation.get("agreement") not in {None, "pending", "not_applicable_single_reviewer"}:
+                problems.append(
+                    (
+                        "annotation_overwritten_or_mismatch",
+                        "Single-reviewer held-out entry cannot record dual-reviewer agreement.",
+                    )
+                )
+            if annotation.get("reconciliation_decision") is not None or _is_non_blank(
+                annotation.get("reconciliation_rationale")
+            ):
+                problems.append(
+                    (
+                        "annotation_overwritten_or_mismatch",
+                        "Single-reviewer held-out entry must not fabricate reconciliation fields.",
+                    )
+                )
+            return len(problems) == 0, a1_ok, False, problems
+        else:
+            problems.append(
+                (
+                    "pending_held_out_reconciliation",
+                    "Held-out entry is pending single-reviewer validation.",
+                )
+            )
+            return False, a1_ok, False, problems
+
     if not a1_ok:
         problems.append(("missing_first_annotator", "Held-out entry requires a submitted annotator_1 record with annotator_id and label."))
     if not a2_ok:
@@ -412,7 +467,9 @@ def _check_annotation_integrity(
         isinstance(ann1, dict)
         and isinstance(ann2, dict)
         and _is_non_blank(ann1.get("annotator_id"))
-        and ann1.get("annotator_id") == ann2.get("annotator_id")
+        and _is_non_blank(ann2.get("annotator_id"))
+        and str(ann1.get("annotator_id")).strip().casefold()
+        == str(ann2.get("annotator_id")).strip().casefold()
     ):
         problems.append(("duplicate_annotator", "Held-out annotator_1 and annotator_2 must be two distinct reviewers."))
 
@@ -478,6 +535,7 @@ def validate_batch2_intake(
     dataset_dir: Path = DEFAULT_BATCH2_DATASET_DIR,
     manifest_path: Path | None = None,
     settings: Settings | None = None,
+    review_methodology: ReviewMethodology | None = None,
 ) -> Batch2IntakeReport:
     """Validate dataset assets, provenance, split isolation, reference baselines, and annotations."""
     resolved_settings = settings or get_settings()
@@ -517,6 +575,25 @@ def validate_batch2_intake(
         )
 
     raw_data = json.loads(resolved_manifest.read_text(encoding="utf-8"))
+    manifest_methodology_raw = str(raw_data.get("review_methodology") or "dual_reviewer")
+    manifest_methodology: ReviewMethodology = (
+        "single_reviewer" if manifest_methodology_raw == "single_reviewer" else "dual_reviewer"
+    )
+    if review_methodology is not None and review_methodology != manifest_methodology:
+        _add_issue(
+            issues,
+            per_entity_msgs,
+            category="manifest_schema_error",
+            entity_type="manifest",
+            entity_id="manifest",
+            split=None,
+            rule_id=None,
+            message=(
+                f"Requested review_methodology='{review_methodology}' conflicts with manifest "
+                f"review_methodology='{manifest_methodology}'."
+            ),
+        )
+    resolved_methodology: ReviewMethodology = review_methodology or manifest_methodology
     raw_slots: list[dict[str, Any]] = list(raw_data.get("planned_acquisitions") or [])
     raw_images: list[dict[str, Any]] = list(raw_data.get("images") or [])
     raw_refs: list[dict[str, Any]] = list(raw_data.get("reference_images") or [])
@@ -786,6 +863,7 @@ def validate_batch2_intake(
         ann_ok, ann_submitted, ann_reconciled, ann_probs = _check_annotation_integrity(
             entry=img,
             split=split,
+            review_methodology=resolved_methodology,
         )
         for cat, msg in ann_probs:
             _add_issue(
@@ -1027,7 +1105,11 @@ def validate_batch2_intake(
         if not (rec.file_exists and rec.readable):
             stage: LifecycleStage = "needed"
         elif rec.split == "held_out":
-            if asset_clean and ann_reconciled and ann_ok:
+            single_ho_ready = (
+                resolved_methodology == "single_reviewer"
+                and images_by_id[img_id].get("annotation_status") == "annotated_single"
+            )
+            if asset_clean and ann_ok and (ann_reconciled or single_ho_ready):
                 stage = "evaluation_ready"
             elif ann_reconciled and ann_ok:
                 stage = "reconciled"
@@ -1190,6 +1272,7 @@ def validate_batch2_intake(
         ann_ok, ann_submitted, ann_reconciled, ann_probs = _check_annotation_integrity(
             entry=case,
             split=split,
+            review_methodology=resolved_methodology,
         )
         for cat, msg in ann_probs:
             case_issues.append(msg)
@@ -1218,8 +1301,13 @@ def validate_batch2_intake(
             or (outlet_id in outlet_violations)
             or (case_id in related_violations)
         )
+        single_case_ho_ready = (
+            split == "held_out"
+            and resolved_methodology == "single_reviewer"
+            and case.get("annotation_status") == "annotated_single"
+        )
         is_ready = evidence_ready and ref_ready and ann_ok and not has_split_issue and (
-            split == "dev" or ann_reconciled
+            split == "dev" or ann_reconciled or single_case_ho_ready
         )
         if not evidence_readable:
             c_stage: LifecycleStage = "needed"
@@ -1338,6 +1426,7 @@ def validate_batch2_intake(
         manifest_path=str(resolved_manifest),
         dataset_version=raw_data.get("dataset_version"),
         dataset_status=raw_data.get("dataset_status"),
+        review_methodology=resolved_methodology,
         planned_image_count=planned_image_count,
         actual_collected_image_count=actual_collected_image_count,
         collected_from_planned_count=collected_planned_count,

@@ -1,11 +1,12 @@
 """Deterministic configuration loading for the Auditra AI backend, worker, and Alembic."""
 
 from functools import lru_cache
+import json
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE_PATH = BACKEND_DIR / ".env"
@@ -17,8 +18,11 @@ def _parse_origin_list(value: object) -> object:
         stripped = value.strip()
         if not stripped:
             return []
-        if not stripped.startswith("["):
-            return [item.strip().rstrip("/") for item in stripped.split(",") if item.strip()]
+        if stripped.startswith("["):
+            parsed = json.loads(stripped)
+            if isinstance(parsed, list):
+                return [str(item).strip().rstrip("/") for item in parsed if str(item).strip()]
+        return [item.strip().rstrip("/") for item in stripped.split(",") if item.strip()]
     if isinstance(value, list):
         return [str(item).strip().rstrip("/") for item in value if str(item).strip()]
     return value
@@ -40,10 +44,10 @@ class Settings(BaseSettings):
     database_url: str = Field(
         default="postgresql+psycopg://auditra:auditra_dev_password@localhost:5432/auditra_dev"
     )
-    cors_origins: list[str] = Field(
+    cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
-    trusted_origins: list[str] = Field(
+    trusted_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
     session_secret: str = Field(

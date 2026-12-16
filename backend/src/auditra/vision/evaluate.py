@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import csv
 from datetime import datetime, timezone
+import hashlib
+import json
+import os
 from pathlib import Path
 import statistics
 import sys
+import tempfile
+import time
 from typing import Any, Literal, Sequence
 from uuid import uuid4
 
@@ -56,6 +62,7 @@ ResultCategory = Literal[
 
 SplitName = Literal["dev", "held_out"]
 SplitSelector = Literal["dev", "held_out", "all"]
+ReviewMethodology = Literal["dual_reviewer", "single_reviewer"]
 
 OUTCOME_ORDER: tuple[ProposedOutcome, ...] = (
     ProposedOutcome.PASS,
@@ -445,7 +452,12 @@ class Batch2Annotation(BaseModel):
     annotation_source: str = Field(min_length=1)
     annotator_1: AnnotatorRecord | None = None
     annotator_2: AnnotatorRecord | None = None
-    agreement: Literal["agree", "disagree", "pending"] | None = None
+    agreement: Literal[
+        "agree",
+        "disagree",
+        "pending",
+        "not_applicable_single_reviewer",
+    ] | None = None
     reconciliation_decision: ProposedOutcome | None = None
     reconciliation_rationale: str | None = None
 
@@ -515,13 +527,15 @@ class Batch2ImageRecord(BaseModel):
                 self.annotation.supporting_evidence,
                 f"images['{self.image_id}'].annotation.supporting_evidence",
             )
-        _validate_held_out_annotation_fields(
-            entity_label=f"image '{self.image_id}'",
-            split=self.split,
-            annotation_status=self.annotation_status,
-            expected_outcome=self.expected_outcome,
-            annotation=self.annotation,
-        )
+        if self.split == "held_out" and self.annotation_status == "reconciled":
+            _validate_held_out_annotation_fields(
+                entity_label=f"image '{self.image_id}'",
+                split=self.split,
+                annotation_status=self.annotation_status,
+                expected_outcome=self.expected_outcome,
+                annotation=self.annotation,
+                review_methodology="dual_reviewer",
+            )
         return self
 
 
@@ -597,13 +611,15 @@ class Batch2EvaluationCase(BaseModel):
                 self.annotation.supporting_evidence,
                 f"test_cases['{self.case_id}'].annotation.supporting_evidence",
             )
-        _validate_held_out_annotation_fields(
-            entity_label=f"case '{self.case_id}'",
-            split=self.split,
-            annotation_status=self.annotation_status,
-            expected_outcome=self.expected_outcome,
-            annotation=self.annotation,
-        )
+        if self.split == "held_out" and self.annotation_status == "reconciled":
+            _validate_held_out_annotation_fields(
+                entity_label=f"case '{self.case_id}'",
+                split=self.split,
+                annotation_status=self.annotation_status,
+                expected_outcome=self.expected_outcome,
+                annotation=self.annotation,
+                review_methodology="dual_reviewer",
+            )
         return self
 
 
@@ -643,10 +659,46 @@ def _validate_held_out_annotation_fields(
     annotation_status: str,
     expected_outcome: ProposedOutcome | None,
     annotation: Batch2Annotation,
+    review_methodology: ReviewMethodology = "dual_reviewer",
 ) -> None:
     if split != "held_out":
         return
     if annotation_status in _PENDING_ANNOTATION_STATUSES:
+        return
+    if review_methodology == "single_reviewer" and annotation_status == "annotated_single":
+        if expected_outcome is None:
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} requires expected_outcome"
+            )
+        if (
+            annotation.annotator_1 is None
+            or not annotation.annotator_1.annotator_id
+            or not annotation.annotator_1.annotator_id.strip()
+            or annotation.annotator_1.label is None
+            or annotation.annotator_1.status != "submitted"
+        ):
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} requires submitted annotator_1 label and ID"
+            )
+        if annotation.annotator_1.label != expected_outcome:
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} annotator_1 label must match expected_outcome"
+            )
+        if annotation.annotator_2 is not None:
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} must not fabricate annotator_2"
+            )
+        if annotation.agreement not in {None, "pending", "not_applicable_single_reviewer"}:
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} cannot record dual-reviewer agreement '{annotation.agreement}'"
+            )
+        if annotation.reconciliation_decision is not None or (
+            annotation.reconciliation_rationale is not None
+            and annotation.reconciliation_rationale.strip()
+        ):
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} must not fabricate reconciliation metadata"
+            )
         return
     if annotation_status != "reconciled":
         raise ValueError(
@@ -674,7 +726,10 @@ def _validate_held_out_annotation_fields(
         raise ValueError(
             f"Reconciled held-out {entity_label} requires submitted annotator_2 label and ID"
         )
-    if annotation.annotator_1.annotator_id == annotation.annotator_2.annotator_id:
+    if (
+        annotation.annotator_1.annotator_id.strip().casefold()
+        == annotation.annotator_2.annotator_id.strip().casefold()
+    ):
         raise ValueError(
             f"Reconciled held-out {entity_label} requires two distinct independent annotators"
         )
@@ -706,6 +761,11 @@ class Batch2Manifest(BaseModel):
         "partially_annotated",
         "evaluation_ready",
     ] = "incomplete"
+    review_methodology: ReviewMethodology = "dual_reviewer"
+    designated_reviewer_id: str | None = None
+    single_reviewer_authorization_note: str | None = None
+    unpaid_service_permitted: bool = False
+    unpaid_service_permission_note: str | None = None
     target_image_count_min: int = Field(default=60, ge=1)
     target_image_count_max: int = Field(default=100, ge=1)
     present_image_count: int = Field(default=0, ge=0)
@@ -733,6 +793,14 @@ class Batch2Manifest(BaseModel):
         for img in self.images:
             if img.image_id in images_by_id:
                 raise ValueError(f"Duplicate image_id in manifest: {img.image_id}")
+            _validate_held_out_annotation_fields(
+                entity_label=f"image '{img.image_id}'",
+                split=img.split,
+                annotation_status=img.annotation_status,
+                expected_outcome=img.expected_outcome,
+                annotation=img.annotation,
+                review_methodology=self.review_methodology,
+            )
             images_by_id[img.image_id] = img
             if img.split == "dev":
                 dev_scenes.add(img.scene_id)
@@ -759,6 +827,14 @@ class Batch2Manifest(BaseModel):
         for case in self.test_cases:
             if case.case_id in seen_case_ids:
                 raise ValueError(f"Duplicate case_id in manifest: {case.case_id}")
+            _validate_held_out_annotation_fields(
+                entity_label=f"case '{case.case_id}'",
+                split=case.split,
+                annotation_status=case.annotation_status,
+                expected_outcome=case.expected_outcome,
+                annotation=case.annotation,
+                review_methodology=self.review_methodology,
+            )
             seen_case_ids.add(case.case_id)
             if case.split == "dev":
                 dev_scenes.add(case.scene_id)
@@ -930,11 +1006,20 @@ class Batch2EvaluationReport(BaseModel):
     evaluation_timestamp: str
     dataset_version: str
     dataset_status: Literal["incomplete", "complete"]
+    review_methodology: ReviewMethodology = "dual_reviewer"
+    designated_reviewer_id: str | None = None
+    methodology_limitations: list[str] = Field(default_factory=list)
     split: SplitSelector
     model_name: str
     prompt_version: str
     dataset_dir: str
     manifest_path: str
+    quota_exhausted_stopped: bool = False
+    checkpoint_path: str | None = None
+    resumed_from_checkpoint_cases: int = 0
+    newly_evaluated_cases: int = 0
+    remaining_unprocessed_cases: int = 0
+    freeze_config_verified: bool = False
     splits: dict[SplitName, Batch2SplitReport]
 
 
@@ -961,10 +1046,24 @@ def validate_batch2_dataset(
     split: SplitSelector,
     settings: Settings | None = None,
     require_live_ready: bool = False,
+    review_methodology: ReviewMethodology | None = None,
+    require_unpaid_tier_permission: bool = False,
 ) -> list[str]:
     """Run preflight validation on split coverage, annotations, formats, and bounds."""
     resolved_settings = settings or get_settings()
     errors: list[str] = []
+    resolved_methodology: ReviewMethodology = review_methodology or manifest.review_methodology
+    if review_methodology is not None and review_methodology != manifest.review_methodology:
+        errors.append(
+            f"Requested review_methodology='{review_methodology}' conflicts with manifest "
+            f"review_methodology='{manifest.review_methodology}'."
+        )
+    if require_unpaid_tier_permission and not manifest.unpaid_service_permitted:
+        errors.append(
+            "Unpaid Google Gemini API service processing is not confirmed on this manifest "
+            "(unpaid_service_permitted=false); Google Unpaid Services terms permit logging/human review "
+            "and forbid unapproved confidential/personal imagery."
+        )
     images_by_id = {img.image_id: img for img in manifest.images}
     refs_by_id = {ref.reference_image_id: ref for ref in manifest.reference_images}
     target_splits = _selected_splits(split)
@@ -978,13 +1077,34 @@ def validate_batch2_dataset(
             continue
 
         if split_name == "held_out":
-            pending_cases = [
-                c.case_id for c in split_cases if c.annotation_status != "reconciled"
-            ]
-            if pending_cases:
-                errors.append(
-                    f"Held-out cases pending independent dual-annotator reconciliation: {pending_cases}"
-                )
+            if resolved_methodology == "dual_reviewer":
+                pending_cases = [
+                    c.case_id for c in split_cases if c.annotation_status != "reconciled"
+                ]
+                if pending_cases:
+                    errors.append(
+                        f"Held-out cases pending independent dual-annotator reconciliation: {pending_cases}"
+                    )
+            else:
+                invalid_single_cases = [
+                    c.case_id
+                    for c in split_cases
+                    if c.annotation_status not in {"annotated_single", "reconciled"}
+                    or c.expected_outcome is None
+                    or c.annotation.annotator_1 is None
+                    or c.annotation.annotator_1.status != "submitted"
+                    or not (c.annotation.annotator_1.annotator_id or "").strip()
+                    or c.annotation.annotator_1.label != c.expected_outcome
+                    or (
+                        c.annotation_status == "annotated_single"
+                        and c.annotation.annotator_2 is not None
+                    )
+                ]
+                if invalid_single_cases:
+                    errors.append(
+                        "Held-out cases pending verified single-reviewer validation: "
+                        f"{invalid_single_cases}"
+                    )
 
         unannotated_cases = [
             c.case_id
@@ -1000,7 +1120,7 @@ def validate_batch2_dataset(
             missing_outcomes = [c.case_id for c in split_cases if c.expected_outcome is None]
             if missing_outcomes:
                 errors.append(
-                    f"Held-out cases missing reconciled expected_outcome: {missing_outcomes}"
+                    f"Held-out cases missing verified expected_outcome: {missing_outcomes}"
                 )
 
         referenced_img_ids = {
@@ -1499,6 +1619,58 @@ def _build_split_report(
     )
 
 
+_QUOTA_STOP_ERROR_CODES = frozenset(
+    {"quota_exhausted", "auth_error", "missing_credentials", "unsupported_model"}
+)
+
+
+def _atomic_write_eval_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _compute_eval_config_fingerprint(
+    *,
+    manifest_sha256: str,
+    dataset_version: str,
+    model_name: str,
+    prompt_version: str,
+    review_methodology: ReviewMethodology,
+    canonical_rules: Sequence[str],
+) -> str:
+    payload = json.dumps(
+        {
+            "manifest_sha256": manifest_sha256,
+            "dataset_version": dataset_version,
+            "model_name": model_name,
+            "prompt_version": prompt_version,
+            "review_methodology": review_methodology,
+            "canonical_rules": list(canonical_rules),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def run_batch2_evaluation(
     *,
     dataset_dir: Path = DEFAULT_BATCH2_DATASET_DIR,
@@ -1511,12 +1683,26 @@ def run_batch2_evaluation(
     model_name: str | None = None,
     live: bool = False,
     allow_unreviewed_held_out: bool = False,
+    review_methodology: ReviewMethodology | None = None,
+    require_unpaid_tier_permission: bool = False,
+    checkpoint_path: Path | None = None,
+    resume: bool = False,
+    min_request_interval_seconds: float = 0.0,
+    rpm_limit: int | None = None,
+    max_requests: int | None = None,
+    stop_on_quota_exhausted: bool = True,
+    freeze_config_path: Path | None = None,
+    progress_callback: Callable[[int, int, Batch2CaseResult], None] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
     run_id: str | None = None,
 ) -> Batch2EvaluationReport:
-    """Execute Batch 2 dataset evaluation using VisionAnalysisService and isolated splits."""
+    """Execute Batch 2 dataset evaluation with optional throttling, checkpointing, resumption, and config freeze."""
     resolved_settings = settings or get_settings()
     resolved_manifest = manifest_path or (dataset_dir / "manifest.json")
-    manifest = load_batch2_manifest(resolved_manifest)
+    manifest_raw = resolved_manifest.read_text(encoding="utf-8")
+    manifest_sha256 = hashlib.sha256(manifest_raw.encode("utf-8")).hexdigest()
+    manifest = Batch2Manifest.model_validate_json(manifest_raw)
+    resolved_methodology: ReviewMethodology = review_methodology or manifest.review_methodology
 
     if service is None and analyzer is None and not live:
         raise RuntimeError(
@@ -1530,12 +1716,15 @@ def run_batch2_evaluation(
         split=split,
         settings=resolved_settings,
         require_live_ready=live,
+        review_methodology=resolved_methodology,
+        require_unpaid_tier_permission=require_unpaid_tier_permission,
     )
     if allow_unreviewed_held_out:
         validation_errors = [
             err
             for err in validation_errors
             if not err.startswith("Held-out cases pending independent dual-annotator")
+            and not err.startswith("Held-out cases pending verified single-reviewer")
         ]
     if validation_errors:
         raise ValueError("Dataset preflight failed: " + "; ".join(validation_errors))
@@ -1553,11 +1742,113 @@ def run_batch2_evaluation(
         "live_gemini" if live and service is None and analyzer is None else "offline_mocked"
     )
 
-    splits_out: dict[SplitName, Batch2SplitReport] = {}
-    for split_name in _selected_splits(split):
+    config_fingerprint = _compute_eval_config_fingerprint(
+        manifest_sha256=manifest_sha256,
+        dataset_version=manifest.dataset_version,
+        model_name=effective_model,
+        prompt_version=prompt_version,
+        review_methodology=resolved_methodology,
+        canonical_rules=manifest.canonical_rules,
+    )
+
+    freeze_verified = False
+    if freeze_config_path is not None:
+        frozen_payload = {
+            "frozen_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "dataset_version": manifest.dataset_version,
+            "manifest_sha256": manifest_sha256,
+            "model_name": effective_model,
+            "prompt_version": prompt_version,
+            "review_methodology": resolved_methodology,
+            "canonical_rules": list(manifest.canonical_rules),
+            "config_fingerprint": config_fingerprint,
+        }
+        if split in {"held_out", "all"}:
+            if not freeze_config_path.is_file():
+                raise ValueError(
+                    f"Held-out evaluation requires frozen configuration file created from dev run: {freeze_config_path}"
+                )
+            existing_freeze = json.loads(freeze_config_path.read_text(encoding="utf-8"))
+            for key in ("manifest_sha256", "model_name", "prompt_version", "review_methodology"):
+                if existing_freeze.get(key) != frozen_payload.get(key):
+                    raise ValueError(
+                        f"Frozen config mismatch on '{key}': expected '{existing_freeze.get(key)}', "
+                        f"got '{frozen_payload.get(key)}'. Held-out must use the exact frozen dev config."
+                    )
+            freeze_verified = True
+        else:
+            _atomic_write_eval_text(freeze_config_path, json.dumps(frozen_payload, indent=2) + "\n")
+            freeze_verified = True
+
+    effective_interval = max(0.0, float(min_request_interval_seconds))
+    if rpm_limit is not None:
+        if rpm_limit <= 0:
+            raise ValueError("rpm_limit must be positive")
+        effective_interval = max(effective_interval, 60.0 / float(rpm_limit))
+    if max_requests is not None and max_requests < 0:
+        raise ValueError("max_requests must be non-negative")
+
+    completed_cache: dict[str, Batch2CaseResult] = {}
+    if checkpoint_path is not None and resume and checkpoint_path.is_file():
+        ckpt_raw = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        if ckpt_raw.get("config_fingerprint") != config_fingerprint:
+            raise ValueError(
+                "Checkpoint config_fingerprint does not match current model/prompt/manifest/methodology."
+            )
+        for cid, rec_dict in (ckpt_raw.get("completed_cases") or {}).items():
+            completed_cache[cid] = Batch2CaseResult.model_validate(rec_dict)
+
+    selected_splits = _selected_splits(split)
+    all_target_cases = [c for s in selected_splits for c in manifest.test_cases if c.split == s]
+    total_target = len(all_target_cases)
+
+    def _save_checkpoint(stopped_quota: bool) -> None:
+        if checkpoint_path is None:
+            return
+        remaining_ids = [c.case_id for c in all_target_cases if c.case_id not in completed_cache]
+        ckpt_doc = {
+            "updated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "config_fingerprint": config_fingerprint,
+            "model_name": effective_model,
+            "prompt_version": prompt_version,
+            "review_methodology": resolved_methodology,
+            "split": split,
+            "total_target_cases": total_target,
+            "completed_count": len(completed_cache),
+            "remaining_count": len(remaining_ids),
+            "remaining_case_ids": remaining_ids,
+            "quota_exhausted_stopped": stopped_quota,
+            "completed_cases": {cid: res.model_dump(mode="json") for cid, res in completed_cache.items()},
+        }
+        _atomic_write_eval_text(checkpoint_path, json.dumps(ckpt_doc, indent=2) + "\n")
+
+    results_by_split: dict[SplitName, list[Batch2CaseResult]] = {s: [] for s in selected_splits}
+    resumed_count = 0
+    newly_evaluated = 0
+    quota_stopped = False
+    processed_total = 0
+
+    for split_name in selected_splits:
         split_cases = [c for c in manifest.test_cases if c.split == split_name]
-        split_results = [
-            _evaluate_batch2_case(
+        for case in split_cases:
+            cached = completed_cache.get(case.case_id)
+            if cached is not None and cached.processing_status == ProcessingStatus.COMPLETED.value:
+                results_by_split[split_name].append(cached)
+                resumed_count += 1
+                processed_total += 1
+                if progress_callback is not None:
+                    progress_callback(processed_total, total_target, cached)
+                continue
+
+            if quota_stopped or (max_requests is not None and newly_evaluated >= max_requests):
+                if max_requests is not None and newly_evaluated >= max_requests:
+                    quota_stopped = True
+                break
+
+            if newly_evaluated > 0 and effective_interval > 0.0:
+                sleep_fn(effective_interval)
+
+            res = _evaluate_batch2_case(
                 case=case,
                 manifest=manifest,
                 dataset_dir=dataset_dir,
@@ -1566,9 +1857,49 @@ def run_batch2_evaluation(
                 prompt_version=prompt_version,
                 model_name=effective_model,
             )
-            for case in split_cases
-        ]
-        splits_out[split_name] = _build_split_report(split_name, split_results)
+            newly_evaluated += 1
+            processed_total += 1
+            results_by_split[split_name].append(res)
+
+            if res.processing_status == ProcessingStatus.COMPLETED.value:
+                completed_cache[case.case_id] = res
+            if progress_callback is not None:
+                progress_callback(processed_total, total_target, res)
+
+            if stop_on_quota_exhausted and res.error_code in _QUOTA_STOP_ERROR_CODES:
+                quota_stopped = True
+                _save_checkpoint(True)
+                break
+
+            _save_checkpoint(False)
+
+        if quota_stopped:
+            break
+
+    _save_checkpoint(quota_stopped)
+
+    splits_out: dict[SplitName, Batch2SplitReport] = {}
+    for split_name in selected_splits:
+        if results_by_split[split_name]:
+            splits_out[split_name] = _build_split_report(split_name, results_by_split[split_name])
+        else:
+            splits_out[split_name] = _build_split_report(split_name, [])
+
+    remaining_unprocessed = max(0, total_target - sum(len(v) for v in results_by_split.values()))
+
+    limitations: list[str] = []
+    if resolved_methodology == "single_reviewer":
+        limitations.append(
+            "Single-reviewer Batch 2 methodology: ground-truth labels reflect one designated reviewer "
+            "(no independent second reviewer, inter-annotator agreement, Cohen's kappa, or adjudication)."
+        )
+        if manifest.single_reviewer_authorization_note:
+            limitations.append(manifest.single_reviewer_authorization_note)
+    if quota_stopped and remaining_unprocessed > 0:
+        limitations.append(
+            f"Evaluation paused gracefully at quota/request cap with {remaining_unprocessed} remaining case(s) "
+            "saved safely in checkpoint for resumption without duplicate requests."
+        )
 
     return Batch2EvaluationReport(
         run_id=run_id or f"b2_eval_{uuid4().hex[:12]}",
@@ -1576,11 +1907,20 @@ def run_batch2_evaluation(
         evaluation_timestamp=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         dataset_version=manifest.dataset_version,
         dataset_status=_normalize_report_dataset_status(manifest.dataset_status),
+        review_methodology=resolved_methodology,
+        designated_reviewer_id=manifest.designated_reviewer_id,
+        methodology_limitations=limitations,
         split=split,
         model_name=effective_model,
         prompt_version=prompt_version,
         dataset_dir=str(dataset_dir),
         manifest_path=str(resolved_manifest),
+        quota_exhausted_stopped=quota_stopped,
+        checkpoint_path=str(checkpoint_path) if checkpoint_path is not None else None,
+        resumed_from_checkpoint_cases=resumed_count,
+        newly_evaluated_cases=newly_evaluated,
+        remaining_unprocessed_cases=remaining_unprocessed,
+        freeze_config_verified=freeze_verified,
         splits=splits_out,
     )
 
@@ -1731,6 +2071,52 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --validate-intake, exit non-zero if any planned acquisitions remain uncollected.",
     )
+    parser.add_argument(
+        "--review-methodology",
+        choices=("dual_reviewer", "single_reviewer"),
+        default=None,
+        help="Explicit evaluation review methodology (defaults to manifest.review_methodology).",
+    )
+    parser.add_argument(
+        "--unpaid-tier",
+        action="store_true",
+        help="Enforce confirmation of Google Unpaid Services terms before live requests.",
+    )
+    parser.add_argument(
+        "--checkpoint-path",
+        type=Path,
+        default=None,
+        help="Checkpoint JSON path to track completed cases atomically and prevent duplicate requests.",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume from --checkpoint-path skipping already completed cases without duplicate API calls.",
+    )
+    parser.add_argument(
+        "--rpm-limit",
+        type=int,
+        default=None,
+        help="Maximum requests per minute for automatic throttling (e.g., 12 for free tier).",
+    )
+    parser.add_argument(
+        "--min-interval-seconds",
+        type=float,
+        default=0.0,
+        help="Minimum delay in seconds between consecutive evaluation requests.",
+    )
+    parser.add_argument(
+        "--max-requests",
+        type=int,
+        default=None,
+        help="Optional cap on newly executed API requests in a single run.",
+    )
+    parser.add_argument(
+        "--freeze-config-path",
+        type=Path,
+        default=None,
+        help="Write frozen model/prompt/manifest config on dev and verify strict equality on held_out.",
+    )
     return parser
 
 
@@ -1795,6 +2181,7 @@ def _run_intake_cli(args: argparse.Namespace) -> int:
     report = validate_batch2_intake(
         dataset_dir=dataset_dir,
         manifest_path=manifest_path,
+        review_methodology=args.review_methodology,
     )
     report_path = write_intake_report(report, output_dir)
     print(format_intake_summary(report))
@@ -1852,6 +2239,14 @@ def main(
             prompt_version=args.prompt_version,
             model_name=args.model_name,
             live=bool(args.live),
+            review_methodology=args.review_methodology,
+            require_unpaid_tier_permission=bool(args.unpaid_tier),
+            checkpoint_path=args.checkpoint_path,
+            resume=bool(args.resume),
+            min_request_interval_seconds=float(args.min_interval_seconds),
+            rpm_limit=args.rpm_limit,
+            max_requests=args.max_requests,
+            freeze_config_path=args.freeze_config_path,
         )
     except (RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -1860,8 +2255,25 @@ def main(
     json_path, csv_path = write_batch2_reports(report, output_dir)
 
     print(f"Run ID: {report.run_id} ({report.evaluation_mode})")
-    print(f"Dataset: {report.dataset_version} ({report.dataset_status}), split={report.split}")
+    print(
+        f"Dataset: {report.dataset_version} ({report.dataset_status}), "
+        f"split={report.split}, review_methodology={report.review_methodology}"
+    )
     print(f"Model: {report.model_name}, prompt_version={report.prompt_version}")
+    if report.checkpoint_path:
+        print(
+            f"Checkpoint: {report.checkpoint_path} "
+            f"(resumed={report.resumed_from_checkpoint_cases}, "
+            f"new={report.newly_evaluated_cases}, remaining={report.remaining_unprocessed_cases})"
+        )
+    if report.quota_exhausted_stopped and report.remaining_unprocessed_cases > 0:
+        ckpt_flag = f"--checkpoint-path \"{report.checkpoint_path}\" --resume" if report.checkpoint_path else ""
+        print(
+            f"QUOTA/CAP PAUSE: {report.remaining_unprocessed_cases} case(s) remaining. "
+            f"Resume with: python -m auditra.vision.evaluate --dataset-dir \"{dataset_dir}\" "
+            f"--split {split} --model-name {report.model_name} --prompt-version {report.prompt_version} "
+            f"--review-methodology {report.review_methodology} --live {ckpt_flag}".strip()
+        )
 
     has_errors = False
     for split_name in ("dev", "held_out"):
