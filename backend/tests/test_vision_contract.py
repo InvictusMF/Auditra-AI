@@ -28,6 +28,9 @@ from auditra.vision.contracts import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES_DIR = REPO_ROOT / "contracts" / "batch-1" / "examples"
+BATCH2_CONTRACTS_DIR = REPO_ROOT / "contracts" / "batch-2"
+BATCH2_SCHEMAS_DIR = BATCH2_CONTRACTS_DIR / "schemas"
+BATCH2_EXAMPLES_DIR = BATCH2_CONTRACTS_DIR / "examples"
 
 
 def test_vision_contract_imports_without_framework_db_or_sdk() -> None:
@@ -445,3 +448,167 @@ def test_proposed_finding_v2_and_job_result_invariants() -> None:
         )
     )
     assert stub_res.finding.proposed_outcome == ProposedOutcome.INSUFFICIENT_EVIDENCE
+    assert stub_res.token_usage is None
+
+
+def test_token_usage_contract_validation_and_total_consistency() -> None:
+    from auditra.vision.contracts import TokenUsage
+
+    # Missing fields stay None without fabricated zeros
+    empty_usage = TokenUsage()
+    assert empty_usage.input_token_count is None
+    assert empty_usage.output_token_count is None
+    assert empty_usage.total_token_count is None
+    assert empty_usage.cost_usd is None
+
+    # Complete & thinking-augmented totals are valid
+    valid_usage = TokenUsage(
+        input_token_count=400,
+        output_token_count=75,
+        total_token_count=510,
+        cost_usd=None,
+    )
+    assert valid_usage.total_token_count == 510
+
+    # Booleans, negatives, and inconsistent total (< input + output) fail validation
+    with pytest.raises(ValidationError):
+        TokenUsage(input_token_count=True)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        TokenUsage(output_token_count=-1)
+    with pytest.raises(ValidationError):
+        TokenUsage(cost_usd=-0.01)
+    with pytest.raises(ValidationError):
+        TokenUsage(input_token_count=100, output_token_count=50, total_token_count=120)
+
+
+def test_batch2_json_schemas_match_live_pydantic_models_and_error_taxonomy() -> None:
+    from pydantic import TypeAdapter
+
+    from auditra.vision import service
+    from auditra.vision.contracts import TokenUsage
+
+    model_expectations = [
+        ("analysis-job-input.schema.json", AnalysisJobInput, "in-process-python"),
+        (
+            "analysis-job-result.schema.json",
+            AnalysisJobResult,
+            "in-process-python-and-json-transport",
+        ),
+        (
+            "proposed-finding-v2.schema.json",
+            ProposedFindingV2,
+            "in-process-python-and-json-transport",
+        ),
+        (
+            "quality-warning.schema.json",
+            QualityWarning,
+            "in-process-python-and-json-transport",
+        ),
+        (
+            "bounding-region.schema.json",
+            BoundingRegion,
+            "in-process-python-and-json-transport",
+        ),
+        ("evidence-input.schema.json", EvidenceInput, "in-process-python"),
+        ("reference-image-input.schema.json", ReferenceImageInput, "in-process-python"),
+        ("token-usage.schema.json", TokenUsage, "in-process-python-and-json-transport"),
+    ]
+
+    for filename, model_cls, expected_boundary in model_expectations:
+        schema_path = BATCH2_SCHEMAS_DIR / filename
+        assert schema_path.is_file(), f"Missing Batch 2 schema: {schema_path}"
+        doc = json.loads(schema_path.read_text(encoding="utf-8"))
+        assert doc["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+        assert doc["x-contract-version"] == "b2-v1"
+        assert doc["x-contract-boundary"] == expected_boundary
+        stripped = {
+            k: v
+            for k, v in doc.items()
+            if k not in {"$schema", "$id", "x-contract-version", "x-contract-boundary", "x-notes"}
+        }
+        assert stripped == model_cls.model_json_schema(), f"Schema drift detected in {filename}"
+
+    enum_expectations = [
+        ("processing-status.schema.json", ProcessingStatus),
+        ("proposed-outcome.schema.json", ProposedOutcome),
+        ("quality-warning-code.schema.json", QualityWarningCode),
+    ]
+    for filename, enum_type in enum_expectations:
+        schema_path = BATCH2_SCHEMAS_DIR / filename
+        assert schema_path.is_file(), f"Missing Batch 2 enum schema: {schema_path}"
+        doc = json.loads(schema_path.read_text(encoding="utf-8"))
+        assert doc["x-contract-version"] == "b2-v1"
+        stripped = {
+            k: v
+            for k, v in doc.items()
+            if k not in {"$schema", "$id", "x-contract-version", "x-contract-boundary", "x-notes"}
+        }
+        assert stripped == TypeAdapter(enum_type).json_schema()
+
+    taxonomy = json.loads((BATCH2_SCHEMAS_DIR / "error-taxonomy.schema.json").read_text(encoding="utf-8"))
+    branches = {branch["title"]: branch["properties"] for branch in taxonomy["oneOf"]}
+    assert set(branches["TransientProviderUnavailable"]["error_code"]["enum"]) == set(
+        service.TRANSIENT_PROVIDER_ERROR_CODES
+    )
+    assert branches["TransientProviderUnavailable"]["retryable"]["const"] is True
+    assert set(branches["PermanentProviderUnavailable"]["error_code"]["enum"]) == set(
+        service.PERMANENT_PROVIDER_ERROR_CODES
+    )
+    assert branches["PermanentProviderUnavailable"]["retryable"]["const"] is False
+    assert set(branches["NonRetryableFailure"]["error_code"]["enum"]) == set(
+        service.FAILURE_ERROR_CODES
+    )
+    assert branches["NonRetryableFailure"]["retryable"]["const"] is False
+
+
+def test_batch2_example_payloads_validate_against_models_and_error_taxonomy() -> None:
+    from auditra.vision import service
+
+    finding_raw = (
+        BATCH2_EXAMPLES_DIR / "finding-quality-warnings-and-regions.json"
+    ).read_text(encoding="utf-8")
+    finding_payload = json.loads(finding_raw)
+    finding = ProposedFindingV2.model_validate(finding_payload)
+    assert finding.advisory_only is True
+    assert len(finding.bounding_regions) == 1
+    assert len(finding.quality_warnings) == 2
+    assert finding_payload["completed_at"].endswith("Z")
+
+    result_files = [
+        "analysis-job-success.json",
+        "failure-missing-reference-image.json",
+        "failure-provider-retryable.json",
+        "failure-provider-non-retryable.json",
+        "result-token-usage-unavailable.json",
+        "result-token-usage-available.json",
+    ]
+    parsed_results: dict[str, AnalysisJobResult] = {}
+    for filename in result_files:
+        raw_text = (BATCH2_EXAMPLES_DIR / filename).read_text(encoding="utf-8")
+        raw_data = json.loads(raw_text)
+        result = AnalysisJobResult.model_validate(raw_data)
+        parsed_results[filename] = result
+        assert result.finding.advisory_only is True
+        if result.finding.completed_at is not None:
+            assert raw_data["finding"]["completed_at"].endswith("Z")
+
+        status = result.finding.processing_status
+        if status == ProcessingStatus.COMPLETED:
+            assert result.error_code is None
+            assert result.retryable is False
+        elif status == ProcessingStatus.PROVIDER_UNAVAILABLE:
+            if result.retryable:
+                assert result.error_code in service.TRANSIENT_PROVIDER_ERROR_CODES
+            else:
+                assert result.error_code in service.PERMANENT_PROVIDER_ERROR_CODES
+        elif status == ProcessingStatus.FAILED:
+            assert result.error_code in service.FAILURE_ERROR_CODES
+            assert result.retryable is False
+
+    assert parsed_results["analysis-job-success.json"].token_usage is not None
+    assert parsed_results["analysis-job-success.json"].token_usage.cost_usd is None
+    assert parsed_results["result-token-usage-unavailable.json"].token_usage is None
+    avail = parsed_results["result-token-usage-available.json"].token_usage
+    assert avail is not None
+    assert avail.total_token_count == (avail.input_token_count or 0) + (avail.output_token_count or 0)
+    assert avail.cost_usd is None

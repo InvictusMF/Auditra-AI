@@ -277,6 +277,47 @@ class ProposedFindingV2(BaseModel):
         return self
 
 
+class TokenUsage(BaseModel):
+    """Optional token usage and verified cost telemetry for an analysis job."""
+
+    input_token_count: int | None = Field(default=None, ge=0)
+    output_token_count: int | None = Field(default=None, ge=0)
+    total_token_count: int | None = Field(default=None, ge=0)
+    cost_usd: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+
+    @field_validator(
+        "input_token_count",
+        "output_token_count",
+        "total_token_count",
+        mode="before",
+    )
+    @classmethod
+    def reject_boolean_token_counts(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Token count must be an integer, not a boolean")
+        return value
+
+    @field_validator("cost_usd", mode="before")
+    @classmethod
+    def reject_boolean_cost(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("cost_usd must be a number, not a boolean")
+        return value
+
+    @model_validator(mode="after")
+    def validate_total_against_components(self) -> "TokenUsage":
+        """Ensure total_token_count is never less than known component counts."""
+        if self.total_token_count is not None:
+            known_components_sum = (self.input_token_count or 0) + (
+                self.output_token_count or 0
+            )
+            if self.total_token_count < known_components_sum:
+                raise ValueError(
+                    "total_token_count must be at least input_token_count + output_token_count"
+                )
+        return self
+
+
 class AnalysisJobResult(BaseModel):
     """Structured execution envelope returned by VisionAnalysisService.analyze_job."""
 
@@ -284,6 +325,7 @@ class AnalysisJobResult(BaseModel):
     error_code: str | None = Field(default=None, min_length=1)
     retryable: bool = False
     latency_ms: int | None = Field(default=None, ge=0)
+    token_usage: TokenUsage | None = None
 
     @model_validator(mode="after")
     def validate_error_and_retry_state(self) -> "AnalysisJobResult":

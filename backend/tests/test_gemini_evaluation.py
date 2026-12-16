@@ -1097,3 +1097,259 @@ def test_batch2_cli_path_resolution_and_batch1_compatibility(tmp_path: Path) -> 
     assert evaluate_main(["--output-dir", str(b1_out)], analyzer=b1_analyzer) == 0
     assert (b1_out / "evaluation_report.json").is_file()
     assert (b1_out / "evaluation_report.csv").is_file()
+
+
+def test_batch2_token_usage_telemetry_end_to_end_json_and_csv(tmp_path: Path) -> None:
+    from auditra.vision.gemini import GeminiVisionAnalyzer
+
+    dataset_dir = tmp_path / "b2_telemetry"
+    reports_dir = tmp_path / "b2_telemetry_reports"
+    _create_jpeg(dataset_dir / "dev/s1/a.jpg")
+    _create_jpeg(dataset_dir / "dev/s1/b.jpg")
+    _create_jpeg(dataset_dir / "dev/s1/c.jpg")
+    _create_jpeg(dataset_dir / "held_out/s2/h.jpg")
+
+    manifest = {
+        "dataset_version": "b2-telemetry-v1",
+        "dataset_status": "incomplete",
+        "present_image_count": 4,
+        "images": [
+            {
+                "image_id": "img_d_complete",
+                "filename": "dev/s1/a.jpg",
+                "scene_id": "s_dev",
+                "outlet_id": "o_dev",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "dev",
+                "provenance": "Synthetic telemetry test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "image_id": "img_d_partial",
+                "filename": "dev/s1/b.jpg",
+                "scene_id": "s_dev",
+                "outlet_id": "o_dev",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "fail",
+                "split": "dev",
+                "provenance": "Synthetic telemetry test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("fail"),
+            },
+            {
+                "image_id": "img_d_missing",
+                "filename": "dev/s1/c.jpg",
+                "scene_id": "s_dev",
+                "outlet_id": "o_dev",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "dev",
+                "provenance": "Synthetic telemetry test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "image_id": "img_ho_clean",
+                "filename": "held_out/s2/h.jpg",
+                "scene_id": "s_ho",
+                "outlet_id": "o_ho",
+                "rule_id": "rule_inspection_area_clean",
+                "expected_outcome": "pass",
+                "split": "held_out",
+                "provenance": "Synthetic telemetry test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "reconciled",
+                "annotation": _b2_annotation("pass", held_out_reconciled=True),
+            },
+        ],
+        "test_cases": [
+            {
+                "case_id": "c_complete",
+                "split": "dev",
+                "scene_id": "s_dev",
+                "outlet_id": "o_dev",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter",
+                "evidence_image_ids": ["img_d_complete"],
+                "expected_outcome": "pass",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "case_id": "c_partial",
+                "split": "dev",
+                "scene_id": "s_dev",
+                "outlet_id": "o_dev",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter",
+                "evidence_image_ids": ["img_d_partial"],
+                "expected_outcome": "fail",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("fail"),
+            },
+            {
+                "case_id": "c_missing",
+                "split": "dev",
+                "scene_id": "s_dev",
+                "outlet_id": "o_dev",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter",
+                "evidence_image_ids": ["img_d_missing"],
+                "expected_outcome": "pass",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "case_id": "c_ho",
+                "split": "held_out",
+                "scene_id": "s_ho",
+                "outlet_id": "o_ho",
+                "rule_id": "rule_inspection_area_clean",
+                "rule_category": "store_hygiene",
+                "rule_criterion": "Floor clean",
+                "required_view": "Floor",
+                "evidence_image_ids": ["img_ho_clean"],
+                "expected_outcome": "pass",
+                "annotation_status": "reconciled",
+                "annotation": _b2_annotation("pass", held_out_reconciled=True),
+            },
+        ],
+    }
+    (dataset_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    # Sequence of mocked Gemini SDK responses:
+    # 1. complete usage, 2. partial usage (input only), 3. absent usage, 4. held_out without usage
+    sdk_responses = [
+        SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "pass",
+                    "observation": "Clear.",
+                    "evidence_ids": ["img_d_complete"],
+                    "bounding_regions": [],
+                }
+            ),
+            usage=SimpleNamespace(
+                total_input_tokens=300, total_output_tokens=45, total_tokens=345
+            ),
+        ),
+        SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "observation": "Box blocking.",
+                    "evidence_ids": ["img_d_partial"],
+                    "bounding_regions": [],
+                }
+            ),
+            usage=SimpleNamespace(
+                total_input_tokens=200, total_output_tokens=None, total_tokens=None
+            ),
+        ),
+        SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "pass",
+                    "observation": "Clear.",
+                    "evidence_ids": ["img_d_missing"],
+                    "bounding_regions": [],
+                }
+            ),
+        ),
+        SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "pass",
+                    "observation": "Clean floor.",
+                    "evidence_ids": ["img_ho_clean"],
+                    "bounding_regions": [],
+                }
+            ),
+        ),
+    ]
+    fake_client = SimpleNamespace(
+        interactions=SimpleNamespace(create=lambda **_kw: sdk_responses.pop(0))
+    )
+    analyzer = GeminiVisionAnalyzer(
+        settings=Settings(
+            environment="test", gemini_api_key="dummy-key", gemini_model="gemini-4-hydrogen"
+        ),
+        client=fake_client,
+    )
+    service = VisionAnalysisService(
+        settings=Settings(environment="test", gemini_api_key="dummy-key"),
+        analyzer=analyzer,
+    )
+
+    exit_code = evaluate_main(
+        [
+            "--dataset-dir",
+            str(dataset_dir),
+            "--split",
+            "all",
+            "--output-dir",
+            str(reports_dir),
+        ],
+        service=service,
+    )
+    assert exit_code == 0
+
+    report = Batch2EvaluationReport.model_validate_json(
+        (reports_dir / "evaluation_results.json").read_text(encoding="utf-8")
+    )
+    dev_usage = report.splits["dev"].overall.token_usage
+    assert dev_usage.total_input_tokens == 500
+    assert dev_usage.total_output_tokens == 45
+    assert dev_usage.total_tokens == 345
+    assert dev_usage.cases_with_token_usage == 2
+    assert dev_usage.cases_without_token_usage == 1
+    assert report.splits["dev"].overall.cost_telemetry.status == "unavailable"
+    assert report.splits["dev"].overall.cost_telemetry.estimated_cost_usd is None
+
+    # Held-out remained isolated and reports None rather than fabricated zero tokens
+    ho_usage = report.splits["held_out"].overall.token_usage
+    assert ho_usage.total_input_tokens is None
+    assert ho_usage.total_output_tokens is None
+    assert ho_usage.total_tokens is None
+    assert ho_usage.cases_with_token_usage == 0
+    assert ho_usage.cases_without_token_usage == 1
+
+    with (reports_dir / "evaluation_results.csv").open(
+        "r", encoding="utf-8", newline=""
+    ) as handle:
+        csv_rows = {row["case_id"]: row for row in csv.DictReader(handle)}
+
+    assert csv_rows["c_complete"]["usage_available"] == "True"
+    assert csv_rows["c_complete"]["input_tokens"] == "300"
+    assert csv_rows["c_complete"]["output_tokens"] == "45"
+    assert csv_rows["c_complete"]["total_tokens"] == "345"
+    assert csv_rows["c_complete"]["estimated_cost_usd"] == ""
+
+    assert csv_rows["c_partial"]["usage_available"] == "True"
+    assert csv_rows["c_partial"]["input_tokens"] == "200"
+    assert csv_rows["c_partial"]["output_tokens"] == ""
+    assert csv_rows["c_partial"]["total_tokens"] == ""
+
+    assert csv_rows["c_missing"]["usage_available"] == "False"
+    assert csv_rows["c_missing"]["input_tokens"] == ""
+    assert csv_rows["c_ho"]["usage_available"] == "False"
+    assert csv_rows["c_ho"]["total_tokens"] == ""

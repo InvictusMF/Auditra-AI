@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/evidence-input.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python",
+  "x-notes": "In-process Python contract only. HTTP API uploads use multipart/form-data and pass evidence_id references; raw bytes are never embedded in HTTP JSON DTOs.",
+  "description": "Authorized evidence image payload supplied to Batch 2 multi-rule analysis.",
+  "properties": {
+    "evidence_id": {
+      "minLength": 1,
+      "title": "Evidence Id",
+      "type": "string"
+    },
+    "image_bytes": {
+      "format": "binary",
+      "minLength": 1,
+      "title": "Image Bytes",
+      "type": "string"
+    },
+    "media_type": {
+      "enum": [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+      ],
+      "title": "Media Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "evidence_id",
+    "image_bytes",
+    "media_type"
+  ],
+  "title": "EvidenceInput",
+  "type": "object"
+}

@@ -21,8 +21,9 @@ from auditra.vision.contracts import (
     ProposedFindingV2,
     ProposedOutcome,
     QualityWarning,
+    TokenUsage,
 )
-from auditra.vision.gemini import GeminiVisionAnalyzer
+from auditra.vision.gemini import GeminiVisionAnalyzer, filter_valid_bounding_regions
 from auditra.vision.prompts import UnsupportedPromptVersionError, validate_prompt_version
 from auditra.vision.quality import (
     DEFAULT_MAX_IMAGE_PIXELS,
@@ -147,6 +148,41 @@ def _coerce_terminal_status(raw_status: Any) -> ProcessingStatus | None:
     return status
 
 
+def _extract_and_validate_token_usage(
+    raw_result: object,
+    *,
+    job_id: str,
+    rule_id: str,
+) -> TokenUsage | None:
+    raw_usage = getattr(raw_result, "token_usage", None)
+    if raw_usage is None:
+        return None
+    if isinstance(raw_usage, (str, bytes, list, tuple, set, int, float, bool)):
+        logger.warning(
+            "Ignored invalid token_usage payload type for job_id=%s rule_id=%s",
+            job_id,
+            rule_id,
+        )
+        return None
+    try:
+        validated = TokenUsage.model_validate(raw_usage, from_attributes=True)
+    except ValidationError:
+        logger.warning(
+            "Ignored invalid token_usage telemetry for job_id=%s rule_id=%s",
+            job_id,
+            rule_id,
+        )
+        return None
+    if (
+        validated.input_token_count is None
+        and validated.output_token_count is None
+        and validated.total_token_count is None
+        and validated.cost_usd is None
+    ):
+        return None
+    return validated
+
+
 class VisionAnalysisService:
     """Stateless orchestrator for Batch 2 single-rule vision analysis jobs.
 
@@ -220,6 +256,7 @@ class VisionAnalysisService:
         retryable: bool = False,
         started_at: float,
         completed_at: datetime | None = None,
+        token_usage: TokenUsage | None = None,
     ) -> AnalysisJobResult:
         authorized_evidence_ids = [item.evidence_id for item in job.evidence_items]
         finding = ProposedFindingV2(
@@ -249,6 +286,7 @@ class VisionAnalysisService:
             error_code=error_code,
             retryable=retryable,
             latency_ms=_elapsed_ms(started_at),
+            token_usage=token_usage,
         )
 
     def _validate_and_finalize_result(
@@ -259,6 +297,11 @@ class VisionAnalysisService:
         aggregated_warnings: Sequence[QualityWarning],
         started_at: float,
     ) -> AnalysisJobResult:
+        token_usage = _extract_and_validate_token_usage(
+            raw_result,
+            job_id=job.job_id,
+            rule_id=job.rule_id,
+        )
         raw_finding = getattr(raw_result, "finding", None)
         if raw_finding is None:
             return self._build_terminal_result(
@@ -513,6 +556,15 @@ class VisionAnalysisService:
                 canonical_retryable = False
             canonical_error_code = raw_error_code
 
+        if status == ProcessingStatus.COMPLETED and validated_outcome is not None:
+            validated_regions = filter_valid_bounding_regions(
+                validated_regions,
+                proposed_outcome=validated_outcome,
+                observation=raw_observation,
+                job_id=job.job_id,
+                rule_id=job.rule_id,
+            )
+
         raw_warnings = getattr(raw_finding, "quality_warnings", None)
         combined_warnings: list[QualityWarning] = list(aggregated_warnings)
         if isinstance(raw_warnings, list):
@@ -582,6 +634,7 @@ class VisionAnalysisService:
             error_code=canonical_error_code,
             retryable=canonical_retryable,
             latency_ms=_elapsed_ms(started_at),
+            token_usage=token_usage,
         )
 
     def analyze_job(self, job: AnalysisJobInput) -> AnalysisJobResult:

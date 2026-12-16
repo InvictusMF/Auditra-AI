@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/proposed-outcome.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python-and-json-transport",
+  "description": "Advisory visual outcome produced only when analysis completes.",
+  "enum": [
+    "pass",
+    "fail",
+    "insufficient_evidence",
+    "needs_review"
+  ],
+  "title": "ProposedOutcome",
+  "type": "string"
+}

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-2/schemas/processing-status.schema.json",
+  "x-contract-version": "b2-v1",
+  "x-contract-boundary": "in-process-python-and-json-transport",
+  "description": "Lifecycle state of an analysis job, separate from the visual outcome.",
+  "enum": [
+    "pending",
+    "processing",
+    "completed",
+    "provider_unavailable",
+    "failed"
+  ],
+  "title": "ProcessingStatus",
+  "type": "string"
+}

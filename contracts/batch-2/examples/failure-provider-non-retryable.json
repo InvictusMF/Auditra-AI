@@ -1,0 +1,26 @@
+{
+  "finding": {
+    "finding_id": "fnd_b2_synth_005",
+    "job_id": "job_b2_synth_005",
+    "audit_id": "audit_b2_synth_001",
+    "rule_id": "rule_product_display_organized",
+    "submission_id": "sub_b2_synth_001",
+    "submission_version": 1,
+    "evidence_ids": [
+      "evd_b2_synth_006"
+    ],
+    "processing_status": "provider_unavailable",
+    "proposed_outcome": null,
+    "observation": "Gemini API quota exhausted for configured project; manual intervention required before re-queuing.",
+    "bounding_regions": [],
+    "quality_warnings": [],
+    "advisory_only": true,
+    "model_name": "gemini-2.5-flash",
+    "prompt_version": "b2-v1.0",
+    "completed_at": "2026-12-15T12:07:30Z"
+  },
+  "error_code": "quota_exhausted",
+  "retryable": false,
+  "latency_ms": 615,
+  "token_usage": null
+}

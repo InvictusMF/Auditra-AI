@@ -1,0 +1,32 @@
+{
+  "finding": {
+    "finding_id": "fnd_b2_synth_006",
+    "job_id": "job_b2_synth_006",
+    "audit_id": "audit_b2_synth_001",
+    "rule_id": "rule_inspection_area_clean",
+    "submission_id": "sub_b2_synth_001",
+    "submission_version": 1,
+    "evidence_ids": [
+      "evd_b2_synth_007"
+    ],
+    "processing_status": "completed",
+    "proposed_outcome": "needs_review",
+    "observation": "Reflections across the floor surface obscure part of the perimeter; auditor review is recommended.",
+    "bounding_regions": [],
+    "quality_warnings": [
+      {
+        "code": "too_bright",
+        "severity": "warning",
+        "guidance": "Reduce glare or avoid direct overhead lighting when retaking the photograph."
+      }
+    ],
+    "advisory_only": true,
+    "model_name": "gemini-2.5-flash",
+    "prompt_version": "b2-v1.0",
+    "completed_at": "2026-12-15T12:08:45Z"
+  },
+  "error_code": null,
+  "retryable": false,
+  "latency_ms": 980,
+  "token_usage": null
+}
