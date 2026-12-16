@@ -677,3 +677,142 @@ def test_supplemental_manifest_path_override_preserves_primary_manifest(
     )
     assert sr.total_cases == 1
     assert len(json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))["test_cases"]) == 3
+
+
+def test_integrate_supplemental_annotations_preserves_provenance_and_checks_applicability(
+    tmp_path: Path,
+) -> None:
+    import pytest
+    from auditra.vision.mahindra_intake import (
+        apply_single_reviewer_annotations,
+        integrate_supplemental_single_reviewer_annotations,
+    )
+
+    src_zip = _build_synthetic_dealership_zip(tmp_path / "sample.zip")
+    out_dir = tmp_path / "integrated_supp"
+    run_mahindra_intake(zip_path=src_zip, output_dir=out_dir, dry_run=False)
+
+    # Annotate primary cases (both dev and held_out) first
+    sheet1 = out_dir / "private_only" / "blinded_annotator_1.csv"
+    rows = list(csv.DictReader(sheet1.open("r", encoding="utf-8")))
+    for r in rows:
+        r["annotator_id"] = "reviewer_uchit"
+        r["expected_outcome"] = "pass"
+        r["supporting_evidence"] = "Clear primary judgment."
+    with sheet1.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    apply_single_reviewer_annotations(dataset_dir=out_dir, annotator1_csv=sheet1)
+
+    base_manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    # Synthetic fixture has one signage (dev) and one interior_showroom (held_out)
+    supp_case = {
+        **base_manifest["test_cases"][0],
+        "case_id": "supp_case_anchor",
+        "rule_id": "rule_promotional_material_present",
+    }
+    supp_manifest_path = out_dir / "supplemental_manifest.json"
+    supp_manifest_path.write_text(
+        json.dumps(
+            {
+                **base_manifest,
+                "images": [base_manifest["images"][0]],
+                "present_image_count": 1,
+                "test_cases": [supp_case],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    supp_csv = out_dir / "private_only" / "blinded_supp.csv"
+    with supp_csv.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.DictWriter(
+            handle,
+            fieldnames=["case_id", "split", "recommended_rule_id", "annotator_id", "expected_outcome", "supporting_evidence", "known_visual_limitations"],
+        )
+        w.writeheader()
+        w.writerow(
+            {
+                "case_id": "supp_case_anchor",
+                "split": supp_case["split"],
+                "recommended_rule_id": "rule_promotional_material_present",
+                "annotator_id": "",
+                "expected_outcome": "fail",
+                "supporting_evidence": "bad",
+                "known_visual_limitations": "",
+            }
+        )
+
+    # Rejects blank annotator_id unless explicit fallback_annotator_id is provided
+    with pytest.raises(ValueError, match="missing annotator_id"):
+        integrate_supplemental_single_reviewer_annotations(
+            dataset_dir=out_dir,
+            supplemental_manifest_path=supp_manifest_path,
+            supplemental_annotator1_csv=supp_csv,
+        )
+
+    # Rejects invalid category/rule applicability without explicit cue override
+    bad_supp_manifest_path = out_dir / "bad_supp_manifest.json"
+    bad_case = {
+        **base_manifest["test_cases"][0],
+        "case_id": "supp_bad_rule",
+        "rule_id": "rule_counter_unobstructed",
+    }
+    bad_supp_manifest_path.write_text(
+        json.dumps(
+            {
+                **base_manifest,
+                "images": [base_manifest["images"][0]],
+                "present_image_count": 1,
+                "test_cases": [bad_case],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    bad_csv = out_dir / "private_only" / "bad_supp.csv"
+    with bad_csv.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.DictWriter(
+            handle,
+            fieldnames=["case_id", "split", "recommended_rule_id", "annotator_id", "expected_outcome", "supporting_evidence"],
+        )
+        w.writeheader()
+        w.writerow(
+            {
+                "case_id": "supp_bad_rule",
+                "split": bad_case["split"],
+                "recommended_rule_id": "rule_counter_unobstructed",
+                "annotator_id": "reviewer_uchit",
+                "expected_outcome": "pass",
+                "supporting_evidence": "good",
+            }
+        )
+    if base_manifest["images"][0]["scenario_tags"][0] == "signage":
+        with pytest.raises(ValueError, match="not applicable"):
+            integrate_supplemental_single_reviewer_annotations(
+                dataset_dir=out_dir,
+                supplemental_manifest_path=bad_supp_manifest_path,
+                supplemental_annotator1_csv=bad_csv,
+            )
+
+    rep = integrate_supplemental_single_reviewer_annotations(
+        dataset_dir=out_dir,
+        supplemental_manifest_path=supp_manifest_path,
+        supplemental_annotator1_csv=supp_csv,
+        fallback_annotator_id="reviewer_uchit",
+    )
+    assert rep.raw_csv_valid is False
+    assert rep.raw_missing_field_counts["annotator_id"] == 1
+    assert rep.preserved_primary_cases_count == len(rows)
+    assert rep.added_supplemental_cases_count == 1
+    assert rep.total_cases_count == len(rows) + 1
+    assert rep.total_unique_images_count == len(base_manifest["images"])
+
+    prov = json.loads((out_dir / "provisional_single_reviewer_ground_truth.json").read_text(encoding="utf-8"))
+    by_id = {c["case_id"]: c for c in prov["cases"]}
+    assert by_id["supp_case_anchor"]["intake_batch"] == "supplemental_41"
+    assert "annotator_id_blank_in_raw_export" in by_id["supp_case_anchor"]["missing_or_minimal_fields"]
+    assert by_id[rows[0]["case_id"]]["intake_batch"] == "initial_84"
+    assert "annotator_id_blank_in_raw_export" not in by_id[rows[0]["case_id"]]["missing_or_minimal_fields"]
