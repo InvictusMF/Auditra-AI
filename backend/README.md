@@ -358,7 +358,7 @@ uv run python -m auditra.vision.evaluate --dataset-dir evaluation\batch2_pilot -
 uv run python -m auditra.vision.evaluate --photos-dir evaluation\batch2_pilot --split dev --live
 ```
 
-- Supported CLI flags in `auditra.vision.evaluate`: `--dataset-dir`, `--photos-dir`, `--split {dev,held_out,all}`, `--manifest`, `--output-dir`, `--prompt-version`, `--model-name`, `--review-methodology {dual_reviewer,single_reviewer}`, `--live`, and `--confirm-held-out`.
+- Supported CLI flags in `auditra.vision.evaluate`: `--dataset-dir`, `--photos-dir`, `--split {dev,held_out,all}`, `--manifest`, `--output-dir`, `--prompt-version`, `--model-name`, `--review-methodology {dual_reviewer,single_reviewer}`, `--unpaid-tier`, `--checkpoint-path`, `--resume`, `--rpm-limit`, `--min-interval-seconds`, `--max-requests`, `--freeze-config-path`, `--live`, and `--confirm-held-out`.
 - Generated reports (`evaluation_results.json` and `evaluation_results.csv` in `--output-dir` or `<dataset_dir>\reports\`) report `dev` and `held_out` metrics separately without blending splits, declare `review_methodology` and `methodology_limitations` explicitly, exclude provider/processing errors from accuracy, and include 4-outcome confusion matrices, binary FP/FN definitions, latency (`avg_latency_ms`, `median_latency_ms`), and optional SDK token/cost telemetry.
 
 6. **Private dataset archive intake & single-reviewer / optional dual-annotator reconciliation (external to Git):**
