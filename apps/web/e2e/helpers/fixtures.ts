@@ -4,7 +4,7 @@ import AxeBuilder from "@axe-core/playwright";
 export const STUB_BASE_URL = `http://127.0.0.1:${process.env.STUB_UPSTREAM_PORT || "8199"}`;
 
 export const VALID_PNG_BYTES = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGOUqDjBwMDAxAAGAA+aAVzKNULJAAAAAElFTkSuQmCC",
   "base64",
 );
 

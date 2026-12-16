@@ -150,3 +150,31 @@ export function canCompleteAuditReview(
     reasons,
   };
 }
+
+export function isTerminalFindingStatus(status: string | null | undefined): boolean {
+  return (
+    status === "completed" ||
+    status === "failed" ||
+    status === "provider_unavailable" ||
+    status === "invalid_evidence"
+  );
+}
+
+export function shouldContinueFindingPoll(params: {
+  hasActiveRule: boolean;
+  accessRevoked: boolean;
+  effectiveStatus: string | null;
+  pollTick: number;
+  maxPollCycles: number;
+}): boolean {
+  if (!params.hasActiveRule || params.accessRevoked) {
+    return false;
+  }
+  if (params.pollTick >= params.maxPollCycles) {
+    return false;
+  }
+  return (
+    params.effectiveStatus === "pending" ||
+    params.effectiveStatus === "processing"
+  );
+}

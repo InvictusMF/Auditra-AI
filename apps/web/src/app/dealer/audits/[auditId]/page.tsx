@@ -337,6 +337,7 @@ export default function DealerAuditDetailPage({
         auditId,
         ruleId,
         file,
+        replaceEvidenceId: replacingEvidenceId,
         signal: controller.signal,
       });
 

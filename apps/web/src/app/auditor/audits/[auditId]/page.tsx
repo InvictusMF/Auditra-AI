@@ -54,6 +54,8 @@ import {
   canCompleteAuditReview,
   doesFindingB2MatchContext,
   getAllowedDecisionModes,
+  isTerminalFindingStatus,
+  shouldContinueFindingPoll,
 } from "@/lib/review-state-b2";
 
 const POLL_INTERVAL_MS = 3500;
@@ -110,7 +112,7 @@ export default function AuditorReviewDetailPage({
   const activeAbortRef = useRef<AbortController | null>(null);
   const findingAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
-  const pollCountRef = useRef(0);
+  const [pollTick, setPollTick] = useState(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -227,7 +229,7 @@ export default function AuditorReviewDetailPage({
     setNaDecisionReason("");
     setDecisionError(null);
     setRetakeTargetRuleIds([activeRuleId]);
-    pollCountRef.current = 0;
+    setPollTick(0);
   }, [activeRuleId]);
 
   useEffect(() => {
@@ -300,6 +302,16 @@ export default function AuditorReviewDetailPage({
         })
       ) {
         setPolledFindings((prev) => ({ ...prev, [rId]: f }));
+        const prevStatus =
+          activeRuleEntry.finding?.processing_status ??
+          activeRuleEntry.analysis_job?.status ??
+          null;
+        if (
+          isTerminalFindingStatus(f.processing_status) &&
+          prevStatus !== f.processing_status
+        ) {
+          void loadWorkspace({ silent: true });
+        }
       }
       return;
     }
@@ -312,29 +324,31 @@ export default function AuditorReviewDetailPage({
         handleAccessDenied(res.httpStatus, res.message);
       }
     }
-  }, [accessRevokedMsg, activeRuleEntry, auditId, handleAccessDenied]);
+  }, [accessRevokedMsg, activeRuleEntry, auditId, handleAccessDenied, loadWorkspace]);
 
   useEffect(() => {
-    if (!activeRuleEntry || accessRevokedMsg) {
-      return;
-    }
     const status =
       activeRuleFinding?.processing_status ??
-      activeRuleEntry.analysis_job?.status ??
+      activeRuleEntry?.analysis_job?.status ??
       null;
-    const isPendingOrProcessing =
-      status === "pending" || status === "processing";
-
-    if (!isPendingOrProcessing) {
-      return;
-    }
-    if (pollCountRef.current >= MAX_POLL_CYCLES) {
+    if (
+      !shouldContinueFindingPoll({
+        hasActiveRule: activeRuleEntry !== null,
+        accessRevoked: Boolean(accessRevokedMsg),
+        effectiveStatus: status,
+        pollTick,
+        maxPollCycles: MAX_POLL_CYCLES,
+      })
+    ) {
       return;
     }
 
     const timer = window.setTimeout(() => {
-      pollCountRef.current += 1;
-      void refreshActiveFinding();
+      void refreshActiveFinding().finally(() => {
+        if (isMountedRef.current) {
+          setPollTick((prev) => prev + 1);
+        }
+      });
     }, POLL_INTERVAL_MS);
 
     return () => {
@@ -344,6 +358,7 @@ export default function AuditorReviewDetailPage({
     accessRevokedMsg,
     activeRuleEntry,
     activeRuleFinding?.processing_status,
+    pollTick,
     refreshActiveFinding,
   ]);
 

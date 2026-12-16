@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  VALID_PNG_BYTES,
   resetStubUpstream,
   signInAs,
 } from "./helpers/fixtures";
@@ -175,10 +176,7 @@ test.describe("Scenarios 1 & 2: Auth, Activation, Admin Outlets, Checklists & Au
     await refInput.setInputFiles({
       name: "ref_signage.png",
       mimeType: "image/png",
-      buffer: Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
-        "base64",
-      ),
+      buffer: VALID_PNG_BYTES,
     });
     await expect(page.getByText(/Reference image attached/i)).toBeVisible();
 
