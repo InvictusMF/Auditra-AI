@@ -306,6 +306,10 @@ def _hamming_distance(a: int, b: int) -> int:
     return (a ^ b).bit_count()
 
 
+def _col_letters_from_ref(cell_ref: str) -> str:
+    return "".join(ch for ch in cell_ref if ch.isalpha()).upper()
+
+
 def _parse_xlsx_requirements(xlsx_path: Path | None) -> list[XlsxRequirementRow]:
     if xlsx_path is None:
         return []
@@ -328,14 +332,17 @@ def _parse_xlsx_requirements(xlsx_path: Path | None) -> list[XlsxRequirementRow]
             return []
         sheet_root = ET.fromstring(zf.read(sheet_names[0]))
 
-    rows_data: list[list[str]] = []
-    for row_elem in sheet_root.iter():
+    rows_with_cols: list[tuple[int, dict[str, str]]] = []
+    for row_idx_seq, row_elem in enumerate(sheet_root.iter(), start=1):
         if not row_elem.tag.endswith("}row"):
             continue
-        cells: list[str] = []
-        for cell_elem in row_elem:
+        rnum = int(row_elem.attrib.get("r") or row_idx_seq)
+        col_map: dict[str, str] = {}
+        ordered_vals: list[str] = []
+        for col_pos, cell_elem in enumerate(row_elem, start=1):
             if not cell_elem.tag.endswith("}c"):
                 continue
+            col_key = _col_letters_from_ref(cell_elem.attrib.get("r", "")) or f"C{col_pos}"
             cell_type = cell_elem.attrib.get("t", "")
             val_elem = next((c for c in cell_elem if c.tag.endswith("}v")), None)
             if val_elem is None or val_elem.text is None:
@@ -345,28 +352,87 @@ def _parse_xlsx_requirements(xlsx_path: Path | None) -> list[XlsxRequirementRow]
                     if is_elem is not None
                     else ""
                 )
-                cells.append(text_val)
+                col_map[col_key] = text_val
+                ordered_vals.append(text_val)
                 continue
             raw_val = val_elem.text.strip()
             if cell_type == "s" and raw_val.isdigit():
                 idx = int(raw_val)
-                cells.append(shared_strings[idx] if idx < len(shared_strings) else raw_val)
+                text_val = shared_strings[idx] if idx < len(shared_strings) else raw_val
             else:
-                cells.append(raw_val)
-        if any(cells):
-            rows_data.append(cells)
+                text_val = raw_val
+            col_map[col_key] = text_val
+            ordered_vals.append(text_val)
+        if any(v.strip() for v in ordered_vals):
+            rows_with_cols.append((rnum, col_map))
+
+    if not rows_with_cols:
+        return []
+
+    first_row_map = rows_with_cols[0][1]
+    header_lookup = {v.strip().lower(): col for col, v in first_row_map.items() if v.strip()}
+    structured_audit_headers = bool(
+        {"audit questions", "focus area", "photo label"} & set(header_lookup.keys())
+    )
 
     parsed: list[XlsxRequirementRow] = []
+    if structured_audit_headers:
+        group_col = header_lookup.get("group", "B")
+        focus_col = header_lookup.get("focus area", "D")
+        norms_col = header_lookup.get("norms for audit", "E")
+        question_col = header_lookup.get("audit questions", "G")
+        answer_col = header_lookup.get("answer type", "H")
+        photo_col = header_lookup.get("photo label", "I")
+
+        cur_group = ""
+        cur_focus = ""
+        cur_norm = ""
+        for rnum, col_map in rows_with_cols[1:]:
+            if col_map.get(group_col, "").strip():
+                cur_group = col_map[group_col].strip()
+            if col_map.get(focus_col, "").strip():
+                cur_focus = col_map[focus_col].strip()
+            if col_map.get(norms_col, "").strip():
+                cur_norm = col_map[norms_col].strip()
+
+            question = " ".join(col_map.get(question_col, "").split())
+            ans_type = col_map.get(answer_col, "").strip()
+            photo_label = " ".join(col_map.get(photo_col, "").split())
+            section = " > ".join(part for part in (cur_group, cur_focus) if part) or "General"
+            detail_parts = [part for part in (question, f"Photo: {photo_label}" if photo_label else "", f"Answer: {ans_type}" if ans_type else "") if part]
+            if not detail_parts and cur_norm:
+                detail_parts.append(cur_norm)
+            joined = " | ".join(detail_parts)
+            if not joined:
+                continue
+            lowered = f"{section} {joined}".lower()
+            matched_rules: list[str] = []
+            for _cat, spec in CATEGORY_MAPPING_SPEC.items():
+                if any(kw in lowered for kw in spec["xlsx_keywords"]):
+                    for rule_id in spec["candidate_rule_ids"]:
+                        if rule_id not in matched_rules:
+                            matched_rules.append(rule_id)
+            parsed.append(
+                XlsxRequirementRow(
+                    trace_id=f"xlsx_row_{rnum:03d}",
+                    section=section[:160],
+                    requirement=joined[:240],
+                    matched_pilot_rules=matched_rules,
+                )
+            )
+        return parsed
+
     current_section = "General"
-    for row_idx, cells in enumerate(rows_data, start=1):
-        joined = " | ".join(c for c in cells if c).strip()
+    for row_idx, (_rnum, col_map) in enumerate(rows_with_cols, start=1):
+        cells = [v for v in col_map.values() if v.strip()]
+        joined = " | ".join(cells).strip()
         if not joined:
             continue
         if len(cells) == 1 and len(joined) < 80:
             current_section = joined
             continue
         lowered = joined.lower()
-        matched_rules: list[str] = []
+        matched_rules = []
         for _cat, spec in CATEGORY_MAPPING_SPEC.items():
             if any(kw in lowered for kw in spec["xlsx_keywords"]):
                 for rule_id in spec["candidate_rule_ids"]:
@@ -594,6 +660,8 @@ def run_mahindra_intake(
             normalized = info.filename.replace("\\", "/")
             if info.is_dir():
                 continue
+            if normalized in member_map:
+                raise ValueError(f"Duplicate archive entry path disallowed: {normalized}")
             member_map[normalized] = info
 
         csv_members = [m for m in member_map if m.lower().endswith("manifest.csv")]
@@ -1015,11 +1083,14 @@ def _write_private_outputs(
                     "scene_id": img.pseudo_scene_id,
                     "outlet_id": img.pseudo_outlet_id,
                     "rule_id": img.primary_rule_id,
+                    "rule_version": "1.0",
                     "rule_category": rule_def.category,
                     "rule_criterion": rule_def.rule_criterion,
                     "required_view": rule_def.required_view,
+                    "na_eligible": False,
                     "evidence_image_ids": [img.pseudo_image_id],
                     "reference_image_id": None,
+                    "reference_image_required": bool(rule_def.reference_image_required),
                     "expected_outcome": None,
                     "annotation_status": "pending_annotation",
                     "annotation": {
@@ -1097,6 +1168,178 @@ def _write_private_outputs(
             writer.writerows(blinded_rows)
 
 
+class AnnotationValidationReport(BaseModel):
+    """Pre-reconciliation schema and completeness validation for an annotator CSV submission."""
+
+    csv_path: str
+    total_manifest_cases: int
+    submitted_row_count: int
+    valid_row_count: int
+    missing_case_ids: list[str] = Field(default_factory=list)
+    duplicate_case_ids: list[str] = Field(default_factory=list)
+    unknown_case_ids: list[str] = Field(default_factory=list)
+    distinct_annotator_ids: list[str] = Field(default_factory=list)
+    missing_field_counts: dict[str, int] = Field(default_factory=dict)
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    is_valid: bool
+
+
+class SingleReviewerGroundTruthReport(BaseModel):
+    """Summary of applying single-reviewer annotations into provisional artifacts without bypassing held-out dual-review."""
+
+    dataset_dir: str
+    annotator_id: str
+    total_cases: int
+    annotated_dev_count: int
+    provisional_held_out_count: int
+    unannotated_count: int
+    outcome_counts_by_split: dict[str, dict[str, int]] = Field(default_factory=dict)
+    missing_field_counts: dict[str, int] = Field(default_factory=dict)
+    manifest_path: str
+    provisional_json_path: str
+    provisional_csv_path: str
+
+
+class SupplementalIntegrationReport(BaseModel):
+    """Summary of validated supplemental case merge and single-reviewer integration."""
+
+    dataset_dir: str
+    manifest_path: str
+    supplemental_manifest_path: str
+    supplemental_csv_path: str
+    raw_csv_valid: bool
+    raw_missing_field_counts: dict[str, int] = Field(default_factory=dict)
+    attributed_annotator_id: str
+    preserved_primary_images_count: int
+    added_supplemental_images_count: int
+    total_unique_images_count: int
+    preserved_primary_cases_count: int
+    added_supplemental_cases_count: int
+    total_cases_count: int
+    explicit_cue_overrides_used: list[str] = Field(default_factory=list)
+    annotated_dev_count: int
+    provisional_held_out_count: int
+    outcome_counts_by_split: dict[str, dict[str, int]] = Field(default_factory=dict)
+    provisional_json_path: str
+    provisional_csv_path: str
+
+
+_ALLOWED_NEAR_DUP_DECISIONS = frozenset(
+    {
+        "pending_human_visual_confirmation",
+        "unrelated_visually_similar",
+        "same_scene_related",
+        "reencoded_or_cropped_duplicate",
+        "corrected_evidence_pair",
+    }
+)
+_LEAKAGE_DECISIONS = frozenset(
+    {"same_scene_related", "reencoded_or_cropped_duplicate", "corrected_evidence_pair"}
+)
+
+
+class NearDuplicateAdjudicationReport(BaseModel):
+    """Validation and leakage summary for human side-by-side near-duplicate adjudication."""
+
+    csv_path: str
+    total_pairs: int
+    adjudicated_pairs: int
+    pending_pairs: int
+    decision_counts: dict[str, int] = Field(default_factory=dict)
+    confirmed_cross_split_leakage_pairs: list[str] = Field(default_factory=list)
+    unresolved_leakage_remaining: bool
+    missing_metadata_counts: dict[str, int] = Field(default_factory=dict)
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    is_valid: bool
+
+
+def validate_near_duplicate_adjudication(
+    *,
+    csv_path: Path,
+) -> NearDuplicateAdjudicationReport:
+    """Validate exported near-duplicate adjudication records without fabricating missing metadata."""
+    rows, fieldnames = _read_annotator_rows_strict(csv_path)
+    required_cols = {"pair_id", "image_id_a", "image_id_b", "adjudication_decision"}
+    errors: list[str] = []
+    warnings: list[str] = []
+    missing_cols = sorted(required_cols - set(fieldnames))
+    if missing_cols:
+        errors.append(f"CSV missing required columns: {missing_cols}")
+
+    seen_pairs: set[str] = set()
+    decision_counts: Counter[str] = Counter()
+    missing_meta: Counter[str] = Counter()
+    confirmed_cross_split: list[str] = []
+    pending_pairs = 0
+    adjudicated_pairs = 0
+
+    for idx, row in enumerate(rows, start=1):
+        pair_id = row.get("pair_id", "") or f"row_{idx}"
+        if pair_id in seen_pairs:
+            errors.append(f"Duplicate pair_id '{pair_id}'.")
+            continue
+        seen_pairs.add(pair_id)
+
+        decision = row.get("adjudication_decision", "").lower()
+        if decision not in _ALLOWED_NEAR_DUP_DECISIONS:
+            errors.append(
+                f"Pair '{pair_id}': invalid adjudication_decision '{row.get('adjudication_decision', '')}'."
+            )
+            continue
+
+        decision_counts[decision] += 1
+        cross_split = row.get("cross_split", "").lower() == "true"
+
+        if decision == "pending_human_visual_confirmation":
+            pending_pairs += 1
+        else:
+            adjudicated_pairs += 1
+            if not row.get("reviewer_id", ""):
+                missing_meta["reviewer_id"] += 1
+                warnings.append(f"Pair '{pair_id}': reviewer_id is blank.")
+            if not row.get("justification", ""):
+                missing_meta["justification"] += 1
+                warnings.append(f"Pair '{pair_id}': justification is blank.")
+
+        if cross_split and decision in _LEAKAGE_DECISIONS:
+            confirmed_cross_split.append(pair_id)
+            warnings.append(
+                f"Pair '{pair_id}': cross-split leakage confirmed under '{decision}'; split isolation remediation required."
+            )
+
+    unresolved_leakage = pending_pairs > 0 or len(confirmed_cross_split) > 0
+    return NearDuplicateAdjudicationReport(
+        csv_path=str(csv_path.resolve()),
+        total_pairs=len(rows),
+        adjudicated_pairs=adjudicated_pairs,
+        pending_pairs=pending_pairs,
+        decision_counts=dict(sorted(decision_counts.items())),
+        confirmed_cross_split_leakage_pairs=confirmed_cross_split,
+        unresolved_leakage_remaining=unresolved_leakage,
+        missing_metadata_counts=dict(sorted(missing_meta.items())),
+        errors=errors,
+        warnings=warnings,
+        is_valid=len(errors) == 0,
+    )
+
+
+class AnnotationAgreementReport(BaseModel):
+    """Inter-reviewer agreement analysis prior to human reconciliation."""
+
+    total_manifest_cases: int
+    jointly_annotated_cases: int
+    exact_agreement_count: int
+    exact_agreement_percent: float | None = None
+    disagreement_count: int
+    cohens_kappa: float | None = None
+    cohens_kappa_note: str
+    per_rule_agreement: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    per_split_agreement: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    disagreement_matrix: dict[str, dict[str, int]] = Field(default_factory=dict)
+
+
 class ReconciliationReport(BaseModel):
     """Summary of reconciling two independent blinded human annotation CSV sheets."""
 
@@ -1111,25 +1354,275 @@ class ReconciliationReport(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+def _read_annotator_rows_strict(path: Path) -> tuple[list[dict[str, str]], list[str]]:
+    if not path.is_file():
+        raise FileNotFoundError(f"Annotator sheet not found: {path}")
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        fieldnames = list(reader.fieldnames or [])
+        rows = [{k: (v or "").strip() for k, v in row.items() if k is not None} for row in reader]
+    return rows, fieldnames
+
+
+def validate_annotator_submission(
+    *,
+    dataset_dir: Path,
+    csv_path: Path,
+    require_complete: bool = True,
+    manifest_path: Path | None = None,
+) -> AnnotationValidationReport:
+    """Validate an independent reviewer CSV against manifest cases before reconciliation."""
+    manifest_path = manifest_path or (dataset_dir / "manifest.json")
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest not found: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    cases_by_id = {case["case_id"]: case for case in manifest.get("test_cases", [])}
+    dataset_version = str(manifest.get("dataset_version") or "")
+    valid_outcomes = {o.value for o in ProposedOutcome}
+
+    rows, fieldnames = _read_annotator_rows_strict(csv_path)
+    errors: list[str] = []
+    warnings: list[str] = []
+    required_cols = {"case_id", "annotator_id", "expected_outcome", "supporting_evidence"}
+    missing_cols = sorted(required_cols - set(fieldnames))
+    if missing_cols:
+        errors.append(f"CSV missing required columns: {missing_cols}")
+
+    seen_cases: set[str] = set()
+    duplicate_cases: list[str] = []
+    unknown_cases: list[str] = []
+    annotator_ids: set[str] = set()
+    valid_rows = 0
+    missing_counts: Counter[str] = Counter()
+
+    for idx, row in enumerate(rows, start=1):
+        cid = row.get("case_id", "")
+        if not cid:
+            errors.append(f"Row {idx}: blank case_id.")
+            continue
+        if cid in seen_cases:
+            duplicate_cases.append(cid)
+            errors.append(f"Row {idx}: duplicate annotation for case_id '{cid}'.")
+            continue
+        seen_cases.add(cid)
+
+        case = cases_by_id.get(cid)
+        if case is None:
+            unknown_cases.append(cid)
+            errors.append(f"Row {idx}: case_id '{cid}' not found in manifest test_cases.")
+            continue
+
+        row_ds_ver = row.get("dataset_version", "")
+        if row_ds_ver and dataset_version and row_ds_ver != dataset_version:
+            errors.append(
+                f"Case '{cid}': dataset_version mismatch ({row_ds_ver} != {dataset_version})."
+            )
+
+        row_rule = row.get("rule_id") or row.get("recommended_rule_id") or ""
+        if row_rule and row_rule != case.get("rule_id"):
+            errors.append(
+                f"Case '{cid}': rule mismatch ('{row_rule}' != '{case.get('rule_id')}')."
+            )
+
+        row_rule_ver = row.get("rule_version") or row.get("criterion_version") or ""
+        expected_ver = str(case.get("rule_version") or "")
+        if row_rule_ver and expected_ver and row_rule_ver != expected_ver:
+            errors.append(
+                f"Case '{cid}': criterion/rule_version mismatch ('{row_rule_ver}' != '{expected_ver}')."
+            )
+
+        row_split = row.get("split", "")
+        if row_split and row_split != case.get("split"):
+            errors.append(
+                f"Case '{cid}': cross-split inconsistency ('{row_split}' != '{case.get('split')}')."
+            )
+
+        ann_id = row.get("annotator_id", "")
+        outcome = row.get("expected_outcome", "").lower()
+        ev = row.get("supporting_evidence", "")
+        lims = row.get("known_visual_limitations", "")
+        vis = row.get("target_visibility", "")
+        qobs = row.get("quality_observations", "")
+        att = row.get("reviewer_attestation", "")
+
+        if ann_id:
+            annotator_ids.add(ann_id)
+        if not lims:
+            missing_counts["known_visual_limitations"] += 1
+        if "target_visibility" in fieldnames and not vis:
+            missing_counts["target_visibility"] += 1
+        if "quality_observations" in fieldnames and not qobs:
+            missing_counts["quality_observations"] += 1
+        if "reviewer_attestation" in fieldnames and not att:
+            missing_counts["reviewer_attestation"] += 1
+        if ev and len(ev) < 10:
+            missing_counts["brief_or_minimal_supporting_evidence"] += 1
+
+        if require_complete:
+            if not ann_id:
+                missing_counts["annotator_id"] += 1
+                errors.append(f"Case '{cid}': missing annotator_id.")
+            if outcome not in valid_outcomes:
+                missing_counts["expected_outcome"] += 1
+                errors.append(
+                    f"Case '{cid}': invalid or missing expected_outcome '{row.get('expected_outcome', '')}'."
+                )
+            if not ev:
+                missing_counts["supporting_evidence"] += 1
+                errors.append(f"Case '{cid}': supporting_evidence must not be empty.")
+            if outcome in {"insufficient_evidence", "needs_review"} and not lims:
+                errors.append(
+                    f"Case '{cid}': known_visual_limitations is required for '{outcome}' outcomes."
+                )
+            elif not lims:
+                warnings.append(f"Case '{cid}': known_visual_limitations is blank.")
+
+        if ann_id and outcome in valid_outcomes and ev:
+            valid_rows += 1
+
+    if len(annotator_ids) > 1:
+        errors.append(
+            f"Single submission contains multiple distinct annotator_ids: {sorted(annotator_ids)}"
+        )
+
+    missing_case_ids = sorted(set(cases_by_id.keys()) - seen_cases)
+    if require_complete and missing_case_ids:
+        errors.append(
+            f"Submission is missing {len(missing_case_ids)} manifest case(s): {missing_case_ids[:10]}"
+        )
+
+    return AnnotationValidationReport(
+        csv_path=str(csv_path.resolve()),
+        total_manifest_cases=len(cases_by_id),
+        submitted_row_count=len(rows),
+        valid_row_count=valid_rows,
+        missing_case_ids=missing_case_ids,
+        duplicate_case_ids=sorted(set(duplicate_cases)),
+        unknown_case_ids=sorted(set(unknown_cases)),
+        distinct_annotator_ids=sorted(annotator_ids),
+        missing_field_counts=dict(sorted(missing_counts.items())),
+        errors=errors,
+        warnings=warnings,
+        is_valid=len(errors) == 0,
+    )
+
+
+def compute_inter_annotator_agreement(
+    *,
+    dataset_dir: Path,
+    annotator1_csv: Path,
+    annotator2_csv: Path,
+    manifest_path: Path | None = None,
+) -> AnnotationAgreementReport:
+    """Compute exact agreement, 4-class confusion matrix, and Cohen's kappa before reconciliation."""
+    manifest_path = manifest_path or (dataset_dir / "manifest.json")
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest not found: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    cases = list(manifest.get("test_cases", []))
+    outcomes = [o.value for o in ProposedOutcome]
+    valid_set = set(outcomes)
+
+    rows1, _ = _read_annotator_rows_strict(annotator1_csv)
+    rows2, _ = _read_annotator_rows_strict(annotator2_csv)
+    sheet1 = {r["case_id"]: r for r in rows1 if r.get("case_id")}
+    sheet2 = {r["case_id"]: r for r in rows2 if r.get("case_id")}
+
+    matrix: dict[str, dict[str, int]] = {
+        a: {b: 0 for b in outcomes} for a in outcomes
+    }
+    by_rule: dict[str, list[bool]] = defaultdict(list)
+    by_split: dict[str, list[bool]] = defaultdict(list)
+    joint_n = 0
+    agree_n = 0
+
+    for case in cases:
+        cid = case["case_id"]
+        o1 = sheet1.get(cid, {}).get("expected_outcome", "").lower()
+        o2 = sheet2.get(cid, {}).get("expected_outcome", "").lower()
+        if o1 not in valid_set or o2 not in valid_set:
+            continue
+        joint_n += 1
+        matched = o1 == o2
+        if matched:
+            agree_n += 1
+        matrix[o1][o2] += 1
+        by_rule[str(case.get("rule_id") or "unknown")].append(matched)
+        by_split[str(case.get("split") or "unknown")].append(matched)
+
+    disagree_n = joint_n - agree_n
+    exact_pct = round((agree_n / joint_n) * 100.0, 2) if joint_n > 0 else None
+
+    if joint_n == 0:
+        kappa: float | None = None
+        kappa_note = "Undefined: zero jointly annotated cases."
+    else:
+        p_o = agree_n / joint_n
+        row_marg = {a: sum(matrix[a][b] for b in outcomes) / joint_n for a in outcomes}
+        col_marg = {b: sum(matrix[a][b] for a in outcomes) / joint_n for b in outcomes}
+        p_e = sum(row_marg[k] * col_marg[k] for k in outcomes)
+        denom = 1.0 - p_e
+        if denom <= 1e-12:
+            kappa = None
+            kappa_note = (
+                "Undefined: expected chance agreement p_e equals 1.0 due to insufficient outcome variation."
+            )
+        else:
+            kappa = round((p_o - p_e) / denom, 4)
+            kappa_note = f"Computed across {joint_n} jointly annotated cases (p_o={p_o:.4f}, p_e={p_e:.4f})."
+
+    def _agg_map(src: dict[str, list[bool]]) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for k, vals in sorted(src.items()):
+            tot = len(vals)
+            ag = sum(1 for v in vals if v)
+            out[k] = {
+                "joint_cases": tot,
+                "agreed": ag,
+                "disagreed": tot - ag,
+                "agreement_percent": round((ag / tot) * 100.0, 2) if tot > 0 else None,
+            }
+        return out
+
+    return AnnotationAgreementReport(
+        total_manifest_cases=len(cases),
+        jointly_annotated_cases=joint_n,
+        exact_agreement_count=agree_n,
+        exact_agreement_percent=exact_pct,
+        disagreement_count=disagree_n,
+        cohens_kappa=kappa,
+        cohens_kappa_note=kappa_note,
+        per_rule_agreement=_agg_map(by_rule),
+        per_split_agreement=_agg_map(by_split),
+        disagreement_matrix=matrix,
+    )
+
+
 def reconcile_blinded_annotations(
     *,
     dataset_dir: Path,
     annotator1_csv: Path,
     annotator2_csv: Path,
     annotator3_decisions_csv: Path | None = None,
+    manifest_path: Path | None = None,
 ) -> ReconciliationReport:
     """Import genuine blinded dual-annotator sheets, reject single/impersonated labels, and update manifest."""
-    manifest_path = dataset_dir / "manifest.json"
+    manifest_path = manifest_path or (dataset_dir / "manifest.json")
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     def _load_sheet(path: Path) -> dict[str, dict[str, str]]:
-        if not path.is_file():
-            raise FileNotFoundError(f"Annotator sheet not found: {path}")
-        with path.open("r", encoding="utf-8-sig", newline="") as handle:
-            rows = list(csv.DictReader(handle))
-        return {str(row["case_id"]).strip(): {k: (v or "").strip() for k, v in row.items()} for row in rows}
+        rows, _ = _read_annotator_rows_strict(path)
+        mapped: dict[str, dict[str, str]] = {}
+        for row in rows:
+            cid = str(row.get("case_id", "")).strip()
+            if not cid:
+                continue
+            if cid in mapped:
+                raise ValueError(f"Duplicate annotation row for case_id '{cid}' in {path}")
+            mapped[cid] = row
+        return mapped
 
     sheet1 = _load_sheet(annotator1_csv)
     sheet2 = _load_sheet(annotator2_csv)
@@ -1137,6 +1630,7 @@ def reconcile_blinded_annotations(
 
     valid_outcomes = {o.value for o in ProposedOutcome}
     images_by_id = {img["image_id"]: img for img in manifest.get("images", [])}
+    dataset_version = str(manifest.get("dataset_version") or "")
 
     reconciled_count = 0
     disagreement_count = 0
@@ -1145,6 +1639,7 @@ def reconcile_blinded_annotations(
     ready_ho = 0
     disagreements: list[dict[str, str]] = []
     errors: list[str] = []
+    ground_truth_records: list[dict[str, Any]] = []
 
     for case in manifest.get("test_cases", []):
         cid = case["case_id"]
@@ -1162,6 +1657,27 @@ def reconcile_blinded_annotations(
             missing_count += 1
             case["expected_outcome"] = None
             case["annotation_status"] = "pending_annotation"
+            ground_truth_records.append(
+                {
+                    "case_id": cid,
+                    "split": case["split"],
+                    "rule_id": case["rule_id"],
+                    "rule_version": case.get("rule_version", "1.0"),
+                    "dataset_version": dataset_version,
+                    "evidence_image_ids": "|".join(case.get("evidence_image_ids", [])),
+                    "reference_image_id": case.get("reference_image_id") or "",
+                    "annotation_status": "pending_annotation",
+                    "annotator_1_id": a1_id,
+                    "annotator_1_outcome": o1,
+                    "annotator_2_id": a2_id,
+                    "annotator_2_outcome": o2,
+                    "agreement": "pending",
+                    "final_outcome": None,
+                    "supporting_evidence": "",
+                    "reconciliation_rationale": "Incomplete or missing independent annotations.",
+                    "adjudicator_id": "",
+                }
+            )
             continue
 
         if a1_id.lower() == a2_id.lower():
@@ -1172,23 +1688,28 @@ def reconcile_blinded_annotations(
 
         rec1 = {
             "annotator_id": a1_id,
-            "outcome": o1,
-            "supporting_evidence": ev1,
+            "label": o1,
+            "status": "submitted",
+            "notes": ev1,
             "known_visual_limitations": r1.get("known_visual_limitations", ""),
         }
         rec2 = {
             "annotator_id": a2_id,
-            "outcome": o2,
-            "supporting_evidence": ev2,
+            "label": o2,
+            "status": "submitted",
+            "notes": ev2,
             "known_visual_limitations": r2.get("known_visual_limitations", ""),
         }
 
+        adj_id = ""
         if o1 == o2:
             final_outcome = o1
             status = "reconciled"
-            agreement = True
-            decision = "unanimous_dual_agreement"
-            rationale = f"Annotators {a1_id} and {a2_id} independently agreed on '{o1}'."
+            agreement = "agree"
+            decision = final_outcome
+            rationale = (
+                f"Unanimous dual agreement: annotators {a1_id} and {a2_id} independently selected '{o1}'."
+            )
         else:
             adj = adjudications.get(cid, {})
             adj_out = adj.get("expected_outcome", "").lower()
@@ -1197,9 +1718,9 @@ def reconcile_blinded_annotations(
             if adj_out in valid_outcomes and adj_id and adj_reason and adj_id not in {a1_id, a2_id}:
                 final_outcome = adj_out
                 status = "reconciled"
-                agreement = False
-                decision = f"adjudicated_by_{adj_id}"
-                rationale = adj_reason
+                agreement = "disagree"
+                decision = final_outcome
+                rationale = f"Adjudicated by {adj_id}: {adj_reason}"
             else:
                 disagreement_count += 1
                 disagreements.append(
@@ -1210,10 +1731,40 @@ def reconcile_blinded_annotations(
                 case["annotation"].update(
                     {
                         "expected_outcome": None,
+                        "supporting_evidence": "",
                         "annotation_source": "dual_blinded_disagreement",
                         "annotator_1": rec1,
                         "annotator_2": rec2,
-                        "agreement": False,
+                        "agreement": "disagree",
+                        "reconciliation_decision": None,
+                        "reconciliation_rationale": None,
+                    }
+                )
+                for img_id in case.get("evidence_image_ids", []):
+                    img_rec = images_by_id.get(img_id)
+                    if img_rec is not None and img_rec.get("rule_id") == case.get("rule_id"):
+                        img_rec["expected_outcome"] = None
+                        img_rec["annotation_status"] = "needs_adjudication"
+                        img_rec["annotation"].update(case["annotation"])
+                ground_truth_records.append(
+                    {
+                        "case_id": cid,
+                        "split": case["split"],
+                        "rule_id": case["rule_id"],
+                        "rule_version": case.get("rule_version", "1.0"),
+                        "dataset_version": dataset_version,
+                        "evidence_image_ids": "|".join(case.get("evidence_image_ids", [])),
+                        "reference_image_id": case.get("reference_image_id") or "",
+                        "annotation_status": "needs_adjudication",
+                        "annotator_1_id": a1_id,
+                        "annotator_1_outcome": o1,
+                        "annotator_2_id": a2_id,
+                        "annotator_2_outcome": o2,
+                        "agreement": "disagree",
+                        "final_outcome": None,
+                        "supporting_evidence": "",
+                        "reconciliation_rationale": "Disagreement awaiting independent adjudication.",
+                        "adjudicator_id": "",
                     }
                 )
                 continue
@@ -1224,9 +1775,10 @@ def reconcile_blinded_annotations(
         else:
             ready_ho += 1
 
+        supp_text = ev1 if o1 == final_outcome else (ev2 if o2 == final_outcome else rationale)
         ann_payload = {
             "expected_outcome": final_outcome,
-            "supporting_evidence": ev1 if o1 == final_outcome else ev2,
+            "supporting_evidence": supp_text,
             "known_visual_limitations": r1.get("known_visual_limitations") or "Human reviewed.",
             "annotation_source": "dual_blinded_human_reconciled",
             "annotator_1": rec1,
@@ -1239,16 +1791,80 @@ def reconcile_blinded_annotations(
         case["annotation_status"] = status
         case["annotation"] = ann_payload
 
+        # Update image-level summary strictly for the rule matching images[].rule_id (multi-rule safe)
         for img_id in case.get("evidence_image_ids", []):
-            if img_id in images_by_id:
-                images_by_id[img_id]["expected_outcome"] = final_outcome
-                images_by_id[img_id]["annotation_status"] = status
-                images_by_id[img_id]["annotation"] = ann_payload
+            img_rec = images_by_id.get(img_id)
+            if img_rec is not None and img_rec.get("rule_id") == case.get("rule_id"):
+                img_rec["expected_outcome"] = final_outcome
+                img_rec["annotation_status"] = status
+                img_rec["annotation"] = ann_payload
+
+        ground_truth_records.append(
+            {
+                "case_id": cid,
+                "split": case["split"],
+                "rule_id": case["rule_id"],
+                "rule_version": case.get("rule_version", "1.0"),
+                "dataset_version": dataset_version,
+                "evidence_image_ids": "|".join(case.get("evidence_image_ids", [])),
+                "reference_image_id": case.get("reference_image_id") or "",
+                "annotation_status": status,
+                "annotator_1_id": a1_id,
+                "annotator_1_outcome": o1,
+                "annotator_2_id": a2_id,
+                "annotator_2_outcome": o2,
+                "agreement": agreement,
+                "final_outcome": final_outcome,
+                "supporting_evidence": supp_text,
+                "reconciliation_rationale": rationale,
+                "adjudicator_id": adj_id,
+            }
+        )
 
     manifest["dataset_status"] = (
-        "evaluation_ready" if missing_count == 0 and disagreement_count == 0 else "partially_annotated"
+        "complete" if missing_count == 0 and disagreement_count == 0 else "incomplete"
     )
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    (dataset_dir / "reconciled_ground_truth.json").write_text(
+        json.dumps(
+            {
+                "dataset_version": dataset_version,
+                "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "total_cases": len(ground_truth_records),
+                "reconciled_count": reconciled_count,
+                "disagreement_count": disagreement_count,
+                "pending_count": missing_count,
+                "cases": ground_truth_records,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    gt_cols = [
+        "case_id",
+        "split",
+        "rule_id",
+        "rule_version",
+        "dataset_version",
+        "evidence_image_ids",
+        "reference_image_id",
+        "annotation_status",
+        "annotator_1_id",
+        "annotator_1_outcome",
+        "annotator_2_id",
+        "annotator_2_outcome",
+        "agreement",
+        "final_outcome",
+        "supporting_evidence",
+        "reconciliation_rationale",
+        "adjudicator_id",
+    ]
+    with (dataset_dir / "reconciled_ground_truth.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=gt_cols)
+        writer.writeheader()
+        writer.writerows(ground_truth_records)
 
     summary = ReconciliationReport(
         dataset_dir=str(dataset_dir.resolve()),
@@ -1265,6 +1881,495 @@ def reconcile_blinded_annotations(
         summary.model_dump_json(indent=2) + "\n", encoding="utf-8"
     )
     return summary
+
+
+def _apply_single_reviewer_case_judgment(
+    *,
+    case: dict[str, Any],
+    row: dict[str, str],
+    ann_id: str,
+    dataset_version: str,
+    images_by_id: dict[str, dict[str, Any]],
+    raw_annotator_missing: bool = False,
+    intake_batch: str | None = None,
+) -> dict[str, Any]:
+    """Update a single manifest case with Reviewer 1's judgment while keeping held_out protected."""
+    valid_outcomes = {o.value for o in ProposedOutcome}
+    o1 = row.get("expected_outcome", "").lower()
+    if o1 not in valid_outcomes:
+        raise ValueError(f"Case '{case['case_id']}' has invalid expected_outcome '{o1}'.")
+
+    ev1 = row.get("supporting_evidence", "")
+    lims_raw = row.get("known_visual_limitations", "")
+    vis = row.get("target_visibility", "")
+    qobs = row.get("quality_observations", "")
+    att = row.get("reviewer_attestation", "")
+
+    missing_fields: list[str] = []
+    if raw_annotator_missing or not (row.get("annotator_id") or "").strip():
+        missing_fields.append("annotator_id_blank_in_raw_export")
+    if not lims_raw:
+        missing_fields.append("known_visual_limitations")
+    if not qobs:
+        missing_fields.append("quality_observations")
+    if not att:
+        missing_fields.append("reviewer_attestation")
+    if len(ev1) < 10:
+        missing_fields.append("detailed_supporting_evidence")
+
+    rec1 = {
+        "annotator_id": ann_id,
+        "label": o1,
+        "status": "submitted",
+        "notes": ev1,
+    }
+    lims_manifest = (
+        lims_raw
+        if lims_raw
+        else "Not supplied by Reviewer 1 in single-reviewer export; pending full limitations & Reviewer 2 check."
+    )
+    split = str(case.get("split") or "")
+    if split == "dev":
+        gt_tier = "provisional_single_reviewer_dev"
+        case["expected_outcome"] = o1
+        case["annotation_status"] = "annotated_single"
+        case["annotation"] = {
+            "expected_outcome": o1,
+            "supporting_evidence": ev1,
+            "known_visual_limitations": lims_manifest,
+            "annotation_source": "provisional_single_reviewer_human",
+            "annotator_1": rec1,
+            "annotator_2": None,
+            "agreement": "pending",
+            "reconciliation_decision": None,
+            "reconciliation_rationale": None,
+        }
+    else:
+        # Never populate verified held_out expected_outcome without independent Reviewer 2 reconciliation
+        gt_tier = "provisional_single_reviewer_unreconciled_held_out"
+        case["expected_outcome"] = None
+        case["annotation_status"] = "pending"
+        case["annotation"] = {
+            "expected_outcome": None,
+            "supporting_evidence": "",
+            "known_visual_limitations": lims_manifest,
+            "annotation_source": "pending_reviewer_2_for_held_out_reconciliation",
+            "annotator_1": rec1,
+            "annotator_2": None,
+            "agreement": "pending",
+            "reconciliation_decision": None,
+            "reconciliation_rationale": None,
+        }
+
+    for img_id in case.get("evidence_image_ids", []):
+        img_rec = images_by_id.get(img_id)
+        if img_rec is not None and img_rec.get("rule_id") == case.get("rule_id"):
+            img_rec["expected_outcome"] = case["expected_outcome"]
+            img_rec["annotation_status"] = case["annotation_status"]
+            img_rec["annotation"] = dict(case["annotation"])
+
+    record: dict[str, Any] = {
+        "case_id": case["case_id"],
+        "split": split,
+        "rule_id": case["rule_id"],
+        "rule_version": case.get("rule_version", "1.0"),
+        "dataset_version": dataset_version,
+        "evidence_image_ids": "|".join(case.get("evidence_image_ids", [])),
+        "reference_image_id": case.get("reference_image_id") or "",
+        "ground_truth_tier": gt_tier,
+        "held_out_safeguard_status": (
+            "blocked_pending_reviewer_2_reconciliation" if split == "held_out" else "dev_single_reviewer_provisional"
+        ),
+        "annotator_1_id": ann_id,
+        "annotator_1_outcome": o1,
+        "target_visibility": vis,
+        "supporting_evidence": ev1,
+        "known_visual_limitations": lims_raw,
+        "quality_observations": qobs,
+        "reviewer_attestation": att,
+        "annotator_2_id": "",
+        "annotator_2_outcome": "",
+        "reconciled_final_outcome": "",
+        "missing_or_minimal_fields": "|".join(missing_fields),
+    }
+    if intake_batch is not None:
+        record["intake_batch"] = intake_batch
+    return record
+
+
+_PROVISIONAL_CSV_BASE_COLUMNS = (
+    "case_id",
+    "split",
+    "rule_id",
+    "rule_version",
+    "dataset_version",
+    "evidence_image_ids",
+    "reference_image_id",
+    "ground_truth_tier",
+    "held_out_safeguard_status",
+    "annotator_1_id",
+    "annotator_1_outcome",
+    "target_visibility",
+    "supporting_evidence",
+    "known_visual_limitations",
+    "quality_observations",
+    "reviewer_attestation",
+    "annotator_2_id",
+    "annotator_2_outcome",
+    "reconciled_final_outcome",
+    "missing_or_minimal_fields",
+)
+
+
+def _write_provisional_ground_truth_files(
+    *,
+    dataset_dir: Path,
+    dataset_version: str,
+    ann_id: str,
+    annotated_dev: int,
+    provisional_ho: int,
+    outcomes_by_split: dict[str, dict[str, int]],
+    missing_field_counts: dict[str, int],
+    provisional_records: list[dict[str, Any]],
+    extra_metadata: dict[str, Any] | None = None,
+) -> tuple[Path, Path]:
+    """Write provisional single-reviewer JSON and CSV artifacts cleanly."""
+    prov_json = dataset_dir / "provisional_single_reviewer_ground_truth.json"
+    prov_csv = dataset_dir / "provisional_single_reviewer_ground_truth.csv"
+    payload: dict[str, Any] = {
+        "ground_truth_tier": "provisional_single_reviewer",
+        "warning": (
+            "PROVISIONAL SINGLE-REVIEWER DATASET ONLY. Reviewer 2 is absent; "
+            "held_out remains strictly unverified and blocked from live/held-out evaluation."
+        ),
+        "dataset_version": dataset_version,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "annotator_id": ann_id,
+        "total_cases": len(provisional_records),
+        "annotated_dev_count": annotated_dev,
+        "provisional_held_out_count": provisional_ho,
+        "outcome_counts_by_split": outcomes_by_split,
+        "missing_field_counts": missing_field_counts,
+        "cases": provisional_records,
+    }
+    if extra_metadata:
+        payload.update(extra_metadata)
+    prov_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    csv_cols = list(_PROVISIONAL_CSV_BASE_COLUMNS)
+    with prov_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=csv_cols)
+        writer.writeheader()
+        for rec in provisional_records:
+            writer.writerow({k: rec.get(k, "") for k in csv_cols})
+    return prov_json, prov_csv
+
+
+def apply_single_reviewer_annotations(
+    *,
+    dataset_dir: Path,
+    annotator1_csv: Path,
+    manifest_path: Path | None = None,
+) -> SingleReviewerGroundTruthReport:
+    """Record genuine Reviewer 1 judgments into provisional artifacts and manifest.json without bypassing held-out dual-review."""
+    manifest_path = manifest_path or (dataset_dir / "manifest.json")
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest not found: {manifest_path}")
+
+    validation = validate_annotator_submission(
+        dataset_dir=dataset_dir,
+        csv_path=annotator1_csv,
+        require_complete=True,
+        manifest_path=manifest_path,
+    )
+    if not validation.is_valid:
+        raise ValueError(
+            "Single-reviewer CSV validation failed: " + "; ".join(validation.errors[:5])
+        )
+
+    rows, _ = _read_annotator_rows_strict(annotator1_csv)
+    sheet1 = {r["case_id"]: r for r in rows if r.get("case_id")}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    images_by_id = {img["image_id"]: img for img in manifest.get("images", [])}
+    dataset_version = str(manifest.get("dataset_version") or "")
+    valid_outcomes = {o.value for o in ProposedOutcome}
+
+    ann_id = validation.distinct_annotator_ids[0]
+    annotated_dev = 0
+    provisional_ho = 0
+    unannotated = 0
+    outcomes_by_split: dict[str, Counter[str]] = defaultdict(Counter)
+    provisional_records: list[dict[str, Any]] = []
+
+    for case in manifest.get("test_cases", []):
+        cid = case["case_id"]
+        row = sheet1.get(cid)
+        if row is None or row.get("expected_outcome", "").lower() not in valid_outcomes:
+            unannotated += 1
+            continue
+
+        rec = _apply_single_reviewer_case_judgment(
+            case=case,
+            row=row,
+            ann_id=ann_id,
+            dataset_version=dataset_version,
+            images_by_id=images_by_id,
+        )
+        split = str(case.get("split") or "")
+        outcomes_by_split[split][rec["annotator_1_outcome"]] += 1
+        if split == "dev":
+            annotated_dev += 1
+        else:
+            provisional_ho += 1
+        provisional_records.append(rec)
+
+    manifest["dataset_status"] = "incomplete"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    outcomes_dict = {k: dict(v) for k, v in sorted(outcomes_by_split.items())}
+    prov_json, prov_csv = _write_provisional_ground_truth_files(
+        dataset_dir=dataset_dir,
+        dataset_version=dataset_version,
+        ann_id=ann_id,
+        annotated_dev=annotated_dev,
+        provisional_ho=provisional_ho,
+        outcomes_by_split=outcomes_dict,
+        missing_field_counts=validation.missing_field_counts,
+        provisional_records=provisional_records,
+    )
+
+    return SingleReviewerGroundTruthReport(
+        dataset_dir=str(dataset_dir.resolve()),
+        annotator_id=ann_id,
+        total_cases=len(manifest.get("test_cases", [])),
+        annotated_dev_count=annotated_dev,
+        provisional_held_out_count=provisional_ho,
+        unannotated_count=unannotated,
+        outcome_counts_by_split=outcomes_dict,
+        missing_field_counts=validation.missing_field_counts,
+        manifest_path=str(manifest_path.resolve()),
+        provisional_json_path=str(prov_json.resolve()),
+        provisional_csv_path=str(prov_csv.resolve()),
+    )
+
+
+def integrate_supplemental_single_reviewer_annotations(
+    *,
+    dataset_dir: Path,
+    supplemental_manifest_path: Path,
+    supplemental_annotator1_csv: Path,
+    explicit_cue_overrides: dict[str, set[str]] | None = None,
+    fallback_annotator_id: str | None = None,
+) -> SupplementalIntegrationReport:
+    """Validate and merge supplemental cases & Reviewer 1 annotations while preserving primary cases verbatim."""
+    from auditra.vision.evaluate import Batch2Manifest
+
+    manifest_path = dataset_dir / "manifest.json"
+    prov_json_path = dataset_dir / "provisional_single_reviewer_ground_truth.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Primary manifest not found: {manifest_path}")
+    if not supplemental_manifest_path.is_file():
+        raise FileNotFoundError(f"Supplemental manifest not found: {supplemental_manifest_path}")
+    if not prov_json_path.is_file():
+        raise FileNotFoundError(f"Existing provisional ground truth not found: {prov_json_path}")
+
+    raw_validation = validate_annotator_submission(
+        dataset_dir=dataset_dir,
+        csv_path=supplemental_annotator1_csv,
+        require_complete=True,
+        manifest_path=supplemental_manifest_path,
+    )
+    non_annotator_errors = [
+        err for err in raw_validation.errors if not err.endswith(": missing annotator_id.")
+    ]
+    if non_annotator_errors:
+        raise ValueError(
+            "Supplemental CSV validation failed: " + "; ".join(non_annotator_errors[:5])
+        )
+    if raw_validation.distinct_annotator_ids:
+        ann_id = raw_validation.distinct_annotator_ids[0]
+        if len(raw_validation.distinct_annotator_ids) > 1:
+            raise ValueError(
+                f"Supplemental CSV has multiple annotator IDs: {raw_validation.distinct_annotator_ids}"
+            )
+    elif fallback_annotator_id and fallback_annotator_id.strip():
+        ann_id = fallback_annotator_id.strip()
+    else:
+        raise ValueError(
+            "Supplemental CSV is missing annotator_id and no explicit fallback_annotator_id was provided."
+        )
+
+    base_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    supp_manifest = json.loads(supplemental_manifest_path.read_text(encoding="utf-8"))
+    existing_prov = json.loads(prov_json_path.read_text(encoding="utf-8"))
+
+    preserved_images_count = len(base_manifest.get("images", []))
+    preserved_cases_count = len(base_manifest.get("test_cases", []))
+    images_by_id: dict[str, dict[str, Any]] = {
+        img["image_id"]: img for img in base_manifest.get("images", [])
+    }
+    sha_to_image_id: dict[str, str] = {
+        img["sha256_hex"]: img["image_id"] for img in base_manifest.get("images", [])
+    }
+
+    added_images = 0
+    for simg in supp_manifest.get("images", []):
+        iid = simg["image_id"]
+        if iid in images_by_id:
+            existing = images_by_id[iid]
+            for fld in ("sha256_hex", "split", "outlet_id", "scene_id", "filename"):
+                if existing.get(fld) != simg.get(fld):
+                    raise ValueError(
+                        f"Supplemental image '{iid}' conflicts on '{fld}': {simg.get(fld)} != {existing.get(fld)}"
+                    )
+            continue
+        sha = simg.get("sha256_hex", "")
+        if sha in sha_to_image_id:
+            raise ValueError(
+                f"Supplemental image '{iid}' duplicates SHA-256 of existing image '{sha_to_image_id[sha]}'."
+            )
+        img_copy = dict(simg)
+        base_manifest.setdefault("images", []).append(img_copy)
+        images_by_id[iid] = img_copy
+        sha_to_image_id[sha] = iid
+        added_images += 1
+
+    base_manifest["present_image_count"] = len(base_manifest.get("images", []))
+    base_manifest["target_image_count_max"] = max(
+        int(base_manifest.get("target_image_count_max") or 0),
+        base_manifest["present_image_count"],
+    )
+
+    known_rules = {r.rule_id for r in list_pilot_rules()}
+    seen_case_ids = {c["case_id"] for c in base_manifest.get("test_cases", [])}
+    seen_img_rule_pairs = {
+        (tuple(c.get("evidence_image_ids", [])), c.get("rule_id"))
+        for c in base_manifest.get("test_cases", [])
+    }
+    overrides = explicit_cue_overrides or {}
+    overrides_used: list[str] = []
+
+    rows, _ = _read_annotator_rows_strict(supplemental_annotator1_csv)
+    sheet1 = {r["case_id"]: r for r in rows if r.get("case_id")}
+    dataset_version = str(base_manifest.get("dataset_version") or "")
+
+    existing_records: list[dict[str, Any]] = []
+    for rec in existing_prov.get("cases", []):
+        rec_copy = dict(rec)
+        rec_copy.setdefault("intake_batch", "initial_84")
+        existing_records.append(rec_copy)
+    if len(existing_records) != preserved_cases_count:
+        raise ValueError(
+            f"Existing provisional ground truth has {len(existing_records)} cases, expected {preserved_cases_count}."
+        )
+
+    added_records: list[dict[str, Any]] = []
+    for scase in supp_manifest.get("test_cases", []):
+        cid = scase["case_id"]
+        rule_id = scase.get("rule_id", "")
+        ev_ids = list(scase.get("evidence_image_ids", []))
+        if cid in seen_case_ids:
+            raise ValueError(f"Duplicate supplemental case_id '{cid}'.")
+        if rule_id not in known_rules:
+            raise ValueError(f"Unknown canonical rule_id '{rule_id}' in supplemental case '{cid}'.")
+        if not ev_ids or any(eid not in images_by_id for eid in ev_ids):
+            raise ValueError(f"Supplemental case '{cid}' references missing evidence image(s): {ev_ids}.")
+        pair_key = (tuple(ev_ids), rule_id)
+        if pair_key in seen_img_rule_pairs:
+            raise ValueError(f"Duplicate (evidence_image_ids, rule_id) pair {pair_key} in case '{cid}'.")
+
+        for eid in ev_ids:
+            img_rec = images_by_id[eid]
+            if img_rec.get("split") != scase.get("split"):
+                raise ValueError(
+                    f"Split mismatch for supplemental case '{cid}': image '{eid}' is '{img_rec.get('split')}'."
+                )
+            tags = img_rec.get("scenario_tags") or []
+            category = tags[0] if tags else ""
+            if category in CATEGORY_MAPPING_SPEC:
+                allowed = set(CATEGORY_MAPPING_SPEC[category]["candidate_rule_ids"])
+                cue_allowed = set(overrides.get(eid, ()))
+                if rule_id not in allowed and rule_id not in cue_allowed:
+                    raise ValueError(
+                        f"Rule '{rule_id}' is not applicable to category '{category}' on image '{eid}'."
+                    )
+                if rule_id not in allowed and rule_id in cue_allowed:
+                    overrides_used.append(f"{cid}:{eid}:{rule_id}")
+
+        row = sheet1.get(cid)
+        if row is None:
+            raise ValueError(f"Missing row in supplemental CSV for case '{cid}'.")
+
+        case_copy = dict(scase)
+        rec = _apply_single_reviewer_case_judgment(
+            case=case_copy,
+            row=row,
+            ann_id=ann_id,
+            dataset_version=dataset_version,
+            images_by_id=images_by_id,
+            raw_annotator_missing=not bool((row.get("annotator_id") or "").strip()),
+            intake_batch="supplemental_41",
+        )
+        base_manifest.setdefault("test_cases", []).append(case_copy)
+        seen_case_ids.add(cid)
+        seen_img_rule_pairs.add(pair_key)
+        added_records.append(rec)
+
+    base_manifest["dataset_status"] = "incomplete"
+    Batch2Manifest.model_validate(base_manifest)
+    manifest_path.write_text(json.dumps(base_manifest, indent=2) + "\n", encoding="utf-8")
+
+    all_records = existing_records + added_records
+    annotated_dev = sum(1 for r in all_records if r.get("split") == "dev")
+    provisional_ho = sum(1 for r in all_records if r.get("split") == "held_out")
+    outcomes_by_split: dict[str, Counter[str]] = defaultdict(Counter)
+    merged_missing: Counter[str] = Counter(existing_prov.get("missing_field_counts", {}))
+    for k, v in raw_validation.missing_field_counts.items():
+        merged_missing[k] += int(v)
+    for r in all_records:
+        outcomes_by_split[str(r["split"])][str(r["annotator_1_outcome"])] += 1
+
+    outcomes_dict = {k: dict(v) for k, v in sorted(outcomes_by_split.items())}
+    prov_json, prov_csv = _write_provisional_ground_truth_files(
+        dataset_dir=dataset_dir,
+        dataset_version=dataset_version,
+        ann_id=ann_id,
+        annotated_dev=annotated_dev,
+        provisional_ho=provisional_ho,
+        outcomes_by_split=outcomes_dict,
+        missing_field_counts=dict(merged_missing),
+        provisional_records=all_records,
+        extra_metadata={
+            "unique_images_count": len(base_manifest.get("images", [])),
+            "preserved_initial_cases_count": preserved_cases_count,
+            "integrated_supplemental_cases_count": len(added_records),
+            "supplemental_raw_csv_valid": raw_validation.is_valid,
+            "supplemental_raw_missing_field_counts": raw_validation.missing_field_counts,
+            "explicit_cue_overrides_used": overrides_used,
+        },
+    )
+
+    return SupplementalIntegrationReport(
+        dataset_dir=str(dataset_dir.resolve()),
+        manifest_path=str(manifest_path.resolve()),
+        supplemental_manifest_path=str(supplemental_manifest_path.resolve()),
+        supplemental_csv_path=str(supplemental_annotator1_csv.resolve()),
+        raw_csv_valid=raw_validation.is_valid,
+        raw_missing_field_counts=raw_validation.missing_field_counts,
+        attributed_annotator_id=ann_id,
+        preserved_primary_images_count=preserved_images_count,
+        added_supplemental_images_count=added_images,
+        total_unique_images_count=len(base_manifest.get("images", [])),
+        preserved_primary_cases_count=preserved_cases_count,
+        added_supplemental_cases_count=len(added_records),
+        total_cases_count=len(all_records),
+        explicit_cue_overrides_used=overrides_used,
+        annotated_dev_count=annotated_dev,
+        provisional_held_out_count=provisional_ho,
+        outcome_counts_by_split=outcomes_dict,
+        provisional_json_path=str(prov_json.resolve()),
+        provisional_csv_path=str(prov_csv.resolve()),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1289,11 +2394,63 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--overwrite", action="store_true", help="Allow overwriting existing output.")
     parser.add_argument("--subset-target", type=int, default=DEFAULT_SUBSET_TARGET)
     parser.add_argument("--reconcile", action="store_true", help="Reconcile completed annotator CSVs.")
+    parser.add_argument(
+        "--apply-single-reviewer",
+        action="store_true",
+        help="Apply Reviewer 1 CSV into provisional single-reviewer ground truth and dev manifest without bypassing held-out dual-review.",
+    )
+    parser.add_argument("--validate-annotations", action="store_true", help="Validate annotator CSV submissions against manifest.")
+    parser.add_argument("--validate-duplicates", action="store_true", help="Validate exported near-duplicate adjudication CSV.")
+    parser.add_argument("--duplicates-csv", type=Path, default=None)
+    parser.add_argument("--agreement-report", action="store_true", help="Compute inter-reviewer agreement metrics.")
     parser.add_argument("--annotator1-csv", type=Path, default=None)
     parser.add_argument("--annotator2-csv", type=Path, default=None)
     parser.add_argument("--adjudicator-csv", type=Path, default=None)
 
     args = parser.parse_args(argv)
+    if args.validate_annotations:
+        reports: list[dict[str, Any]] = []
+        for csv_arg in (args.annotator1_csv, args.annotator2_csv):
+            if csv_arg is not None:
+                reports.append(
+                    validate_annotator_submission(
+                        dataset_dir=args.output_dir,
+                        csv_path=csv_arg,
+                    ).model_dump()
+                )
+        if not reports:
+            parser.error("--validate-annotations requires --annotator1-csv and/or --annotator2-csv.")
+        print(json.dumps(reports if len(reports) > 1 else reports[0], indent=2))
+        return 0 if all(r["is_valid"] for r in reports) else 1
+
+    if args.validate_duplicates:
+        if args.duplicates_csv is None:
+            parser.error("--validate-duplicates requires --duplicates-csv.")
+        drep = validate_near_duplicate_adjudication(csv_path=args.duplicates_csv)
+        print(drep.model_dump_json(indent=2))
+        return 0 if drep.is_valid else 1
+
+    if args.agreement_report:
+        if args.annotator1_csv is None or args.annotator2_csv is None:
+            parser.error("--agreement-report requires both --annotator1-csv and --annotator2-csv.")
+        ag = compute_inter_annotator_agreement(
+            dataset_dir=args.output_dir,
+            annotator1_csv=args.annotator1_csv,
+            annotator2_csv=args.annotator2_csv,
+        )
+        print(ag.model_dump_json(indent=2))
+        return 0
+
+    if args.apply_single_reviewer:
+        if args.annotator1_csv is None:
+            parser.error("--apply-single-reviewer requires --annotator1-csv.")
+        sr_rep = apply_single_reviewer_annotations(
+            dataset_dir=args.output_dir,
+            annotator1_csv=args.annotator1_csv,
+        )
+        print(sr_rep.model_dump_json(indent=2))
+        return 0
+
     if args.reconcile:
         if args.annotator1_csv is None or args.annotator2_csv is None:
             parser.error("--reconcile requires both --annotator1-csv and --annotator2-csv.")

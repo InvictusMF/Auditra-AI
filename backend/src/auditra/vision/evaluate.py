@@ -413,6 +413,20 @@ def _require_non_blank_str(value: str, field_name: str) -> str:
     return value
 
 
+_PENDING_ANNOTATION_STATUSES = frozenset(
+    {"pending", "pending_annotation", "needs_adjudication"}
+)
+_INCOMPLETE_DATASET_STATUSES = frozenset(
+    {"incomplete", "pending_human_annotation", "partially_annotated"}
+)
+
+
+def _normalize_report_dataset_status(status: str) -> Literal["incomplete", "complete"]:
+    if status in {"complete", "evaluation_ready"}:
+        return "complete"
+    return "incomplete"
+
+
 class AnnotatorRecord(BaseModel):
     """Single independent human annotator record for held-out review."""
 
@@ -425,8 +439,8 @@ class AnnotatorRecord(BaseModel):
 class Batch2Annotation(BaseModel):
     """Annotation and optional dual-annotator reconciliation metadata."""
 
-    expected_outcome: ProposedOutcome
-    supporting_evidence: str = Field(min_length=1)
+    expected_outcome: ProposedOutcome | None = None
+    supporting_evidence: str = ""
     known_visual_limitations: str = Field(min_length=1)
     annotation_source: str = Field(min_length=1)
     annotator_1: AnnotatorRecord | None = None
@@ -437,7 +451,8 @@ class Batch2Annotation(BaseModel):
 
     @model_validator(mode="after")
     def validate_non_blank_text_fields(self) -> "Batch2Annotation":
-        _require_non_blank_str(self.supporting_evidence, "supporting_evidence")
+        if self.expected_outcome is not None:
+            _require_non_blank_str(self.supporting_evidence, "supporting_evidence")
         _require_non_blank_str(self.known_visual_limitations, "known_visual_limitations")
         _require_non_blank_str(self.annotation_source, "annotation_source")
         return self
@@ -451,12 +466,18 @@ class Batch2ImageRecord(BaseModel):
     scene_id: str = Field(min_length=1)
     outlet_id: str = Field(min_length=1)
     rule_id: str = Field(min_length=1)
-    expected_outcome: ProposedOutcome
+    expected_outcome: ProposedOutcome | None = None
     split: SplitName
     provenance: str = Field(min_length=1)
     license: str = Field(min_length=1)
     image_type: Literal["real", "staged", "synthetic"]
-    annotation_status: Literal["annotated_single", "reconciled", "pending"]
+    annotation_status: Literal[
+        "annotated_single",
+        "reconciled",
+        "pending",
+        "pending_annotation",
+        "needs_adjudication",
+    ]
     reference_image_id: str | None = None
     related_image_ids: list[str] = Field(default_factory=list)
     scenario_tags: list[str] = Field(default_factory=list)
@@ -481,9 +502,18 @@ class Batch2ImageRecord(BaseModel):
             raise ValueError(
                 f"Image '{self.image_id}' in split '{self.split}' must live under '{expected_prefix}'"
             )
+        if self.annotation_status not in _PENDING_ANNOTATION_STATUSES and self.expected_outcome is None:
+            raise ValueError(
+                f"Image '{self.image_id}' requires expected_outcome when annotation_status is '{self.annotation_status}'"
+            )
         if self.annotation.expected_outcome != self.expected_outcome:
             raise ValueError(
                 f"Image '{self.image_id}' expected_outcome differs from annotation.expected_outcome"
+            )
+        if self.annotation_status not in _PENDING_ANNOTATION_STATUSES:
+            _require_non_blank_str(
+                self.annotation.supporting_evidence,
+                f"images['{self.image_id}'].annotation.supporting_evidence",
             )
         _validate_held_out_annotation_fields(
             entity_label=f"image '{self.image_id}'",
@@ -541,16 +571,31 @@ class Batch2EvaluationCase(BaseModel):
     evidence_image_ids: list[str] = Field(default_factory=list)
     reference_image_id: str | None = None
     reference_image_required: bool = False
-    expected_outcome: ProposedOutcome
+    expected_outcome: ProposedOutcome | None = None
     scenario_tags: list[str] = Field(default_factory=list)
-    annotation_status: Literal["annotated_single", "reconciled", "pending"]
+    annotation_status: Literal[
+        "annotated_single",
+        "reconciled",
+        "pending",
+        "pending_annotation",
+        "needs_adjudication",
+    ]
     annotation: Batch2Annotation
 
     @model_validator(mode="after")
     def validate_case_record(self) -> "Batch2EvaluationCase":
+        if self.annotation_status not in _PENDING_ANNOTATION_STATUSES and self.expected_outcome is None:
+            raise ValueError(
+                f"Case '{self.case_id}' requires expected_outcome when annotation_status is '{self.annotation_status}'"
+            )
         if self.annotation.expected_outcome != self.expected_outcome:
             raise ValueError(
                 f"Case '{self.case_id}' expected_outcome differs from annotation.expected_outcome"
+            )
+        if self.annotation_status not in _PENDING_ANNOTATION_STATUSES:
+            _require_non_blank_str(
+                self.annotation.supporting_evidence,
+                f"test_cases['{self.case_id}'].annotation.supporting_evidence",
             )
         _validate_held_out_annotation_fields(
             entity_label=f"case '{self.case_id}'",
@@ -596,12 +641,12 @@ def _validate_held_out_annotation_fields(
     entity_label: str,
     split: SplitName,
     annotation_status: str,
-    expected_outcome: ProposedOutcome,
+    expected_outcome: ProposedOutcome | None,
     annotation: Batch2Annotation,
 ) -> None:
     if split != "held_out":
         return
-    if annotation_status == "pending":
+    if annotation_status in _PENDING_ANNOTATION_STATUSES:
         return
     if annotation_status != "reconciled":
         raise ValueError(
@@ -654,7 +699,13 @@ class Batch2Manifest(BaseModel):
     """Canonical Batch 2 pilot evaluation manifest with split/scene isolation invariants."""
 
     dataset_version: str = Field(min_length=1)
-    dataset_status: Literal["incomplete", "complete"] = "incomplete"
+    dataset_status: Literal[
+        "incomplete",
+        "complete",
+        "pending_human_annotation",
+        "partially_annotated",
+        "evaluation_ready",
+    ] = "incomplete"
     target_image_count_min: int = Field(default=60, ge=1)
     target_image_count_max: int = Field(default=100, ge=1)
     present_image_count: int = Field(default=0, ge=0)
@@ -838,8 +889,16 @@ class Batch2MetricsSummary(BaseModel):
     exact_match_accuracy: float | None = None
     exact_match_accuracy_percent: float | None = None
     binary_definition: str = BINARY_CONFUSION_DEFINITION
+    binary_positive_class: Literal["fail"] = "fail"
+    binary_completed_cases: int = 0
+    true_positives: int = 0
+    true_negatives: int = 0
     false_positives: int
     false_negatives: int
+    precision: float | None = None
+    recall: float | None = None
+    f1_score: float | None = None
+    binary_metrics_note: str | None = None
     insufficient_evidence_rate: float | None = None
     needs_review_rate: float | None = None
     schema_validation_success_rate: float | None = None
@@ -925,6 +984,23 @@ def validate_batch2_dataset(
             if pending_cases:
                 errors.append(
                     f"Held-out cases pending independent dual-annotator reconciliation: {pending_cases}"
+                )
+
+        unannotated_cases = [
+            c.case_id
+            for c in split_cases
+            if c.expected_outcome is None
+            or c.annotation_status in _PENDING_ANNOTATION_STATUSES
+        ]
+        if split_name == "dev" and unannotated_cases:
+            errors.append(
+                f"Split '{split_name}' has unannotated or pending cases without verified expected_outcome: {unannotated_cases}"
+            )
+        elif split_name == "held_out":
+            missing_outcomes = [c.case_id for c in split_cases if c.expected_outcome is None]
+            if missing_outcomes:
+                errors.append(
+                    f"Held-out cases missing reconciled expected_outcome: {missing_outcomes}"
                 )
 
         referenced_img_ids = {
@@ -1054,6 +1130,21 @@ def _evaluate_batch2_case(
 ) -> Batch2CaseResult:
     images_by_id = {img.image_id: img for img in manifest.images}
     refs_by_id = {ref.reference_image_id: ref for ref in manifest.reference_images}
+
+    if case.expected_outcome is None:
+        return Batch2CaseResult(
+            case_id=case.case_id,
+            split=case.split,
+            scene_id=case.scene_id,
+            outlet_id=case.outlet_id,
+            rule_id=case.rule_id,
+            evidence_image_ids=list(case.evidence_image_ids),
+            reference_image_id=case.reference_image_id,
+            expected_outcome=ProposedOutcome.INSUFFICIENT_EVIDENCE,
+            result_category="input_error",
+            observation="Case expected_outcome is null (pending human annotation).",
+            annotation_status=case.annotation_status,
+        )
 
     evidence_items: list[EvidenceInput] = []
     try:
@@ -1231,6 +1322,8 @@ def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSum
         expected.value: {actual.value: 0 for actual in OUTCOME_ORDER}
         for expected in OUTCOME_ORDER
     }
+    true_positives = 0
+    true_negatives = 0
     false_positives = 0
     false_negatives = 0
     insufficient_count = 0
@@ -1241,6 +1334,16 @@ def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSum
             continue
         matrix[item.expected_outcome.value][item.actual_outcome.value] += 1
         if (
+            item.expected_outcome == ProposedOutcome.FAIL
+            and item.actual_outcome == ProposedOutcome.FAIL
+        ):
+            true_positives += 1
+        elif (
+            item.expected_outcome == ProposedOutcome.PASS
+            and item.actual_outcome == ProposedOutcome.PASS
+        ):
+            true_negatives += 1
+        elif (
             item.expected_outcome == ProposedOutcome.PASS
             and item.actual_outcome == ProposedOutcome.FAIL
         ):
@@ -1254,6 +1357,40 @@ def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSum
             insufficient_count += 1
         if item.actual_outcome == ProposedOutcome.NEEDS_REVIEW:
             needs_review_count += 1
+
+    binary_completed_cases = (
+        true_positives + true_negatives + false_positives + false_negatives
+    )
+    precision_den = true_positives + false_positives
+    recall_den = true_positives + false_negatives
+    precision = round(true_positives / precision_den, 4) if precision_den > 0 else None
+    recall = round(true_positives / recall_den, 4) if recall_den > 0 else None
+
+    if precision is not None and recall is not None:
+        if (precision + recall) > 0:
+            f1_score: float | None = round(
+                (2.0 * precision * recall) / (precision + recall), 4
+            )
+        else:
+            f1_score = 0.0
+    else:
+        f1_score = None
+
+    binary_notes: list[str] = []
+    if precision is None:
+        binary_notes.append("precision undefined (tp + fp = 0)")
+    if recall is None:
+        binary_notes.append("recall undefined (tp + fn = 0)")
+    if f1_score is None:
+        binary_notes.append("f1_score undefined (requires defined precision and recall)")
+    binary_metrics_note = (
+        "; ".join(binary_notes)
+        if binary_notes
+        else (
+            f"Binary metrics computed over {binary_completed_cases} completed pass/fail pairs "
+            f"(positive='fail', negative='pass'); insufficient_evidence and needs_review kept distinct."
+        )
+    )
 
     insufficient_evidence_rate = (
         round(insufficient_count / completed_cases, 4) if completed_cases > 0 else None
@@ -1319,8 +1456,15 @@ def _compute_batch2_metrics(results: list[Batch2CaseResult]) -> Batch2MetricsSum
         incorrect_predictions=incorrect_predictions,
         exact_match_accuracy=exact_match_accuracy,
         exact_match_accuracy_percent=exact_match_accuracy_percent,
+        binary_completed_cases=binary_completed_cases,
+        true_positives=true_positives,
+        true_negatives=true_negatives,
         false_positives=false_positives,
         false_negatives=false_negatives,
+        precision=precision,
+        recall=recall,
+        f1_score=f1_score,
+        binary_metrics_note=binary_metrics_note,
         insufficient_evidence_rate=insufficient_evidence_rate,
         needs_review_rate=needs_review_rate,
         schema_validation_success_rate=schema_validation_success_rate,
@@ -1431,7 +1575,7 @@ def run_batch2_evaluation(
         evaluation_mode=evaluation_mode,
         evaluation_timestamp=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         dataset_version=manifest.dataset_version,
-        dataset_status=manifest.dataset_status,
+        dataset_status=_normalize_report_dataset_status(manifest.dataset_status),
         split=split,
         model_name=effective_model,
         prompt_version=prompt_version,
