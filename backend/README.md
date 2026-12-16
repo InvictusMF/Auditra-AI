@@ -215,12 +215,14 @@ Canonical API contracts live in [`../contracts/batch-2/README.md`](../contracts/
   ```
 - **Authentication & RBAC:** Session authentication uses Argon2id (`argon2-cffi`), 32-byte tokens stored as SHA-256 digests in PostgreSQL (`auth_sessions`), `auditra_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` on HTTPS/prod/staging) and session-bound HMAC-SHA256 `auditra_csrf` (`X-CSRF-Token`), `AUDITRA_TRUSTED_ORIGINS` validation, failed-login rate limiting (`429`), and strict `ADMIN` / `AUDITOR` / `DEALER` RBAC across all routes (including `GET /api/v1/audits/{id}/rules/{rule_id}/finding` and private media). Legacy `X-Auditra-User-Id` requires explicit `AUDITRA_ALLOW_DEV_HEADER_AUTH=true` in `development`/`test` only and never works in `production`/`staging` or alongside session cookies.
 - **Durable Private Storage:** Configured via `AUDITRA_STORAGE_BACKEND=local` (`LocalEvidenceStorage`) or `s3` (`S3CompatibleEvidenceStorage` using `boto3` with SHA-256 verification and zero public URLs).
-- **Standalone Analysis Worker & Phase 3 Boundary:**
+- **Standalone Analysis Worker & Vision Integration (`#10` <-> `#11`):**
   ```powershell
   uv run python -m auditra.worker        # continuous SKIP LOCKED polling
   uv run python -m auditra.worker --once # drain eligible jobs and exit cleanly
   ```
-  Phase 2/3 integration uses dependency-injected `UnavailableVisionJobAnalyzer` / `noop_quality_assessor` boundaries in `src/auditra/services/vision_boundary.py` while Issue `#11` (Veer Bora's multi-rule Gemini Vision & quality assessment) remains unmerged.
+  - `AnalysisWorker` (`src/auditra/worker.py`) and `process_one_job` (`src/auditra/services/jobs.py`) default to `VisionAnalysisService` (`src/auditra/vision/service.py`) configured from `Settings` (`gemini_model`, `gemini_prompt_version="b2-v1.0"`, `gemini_timeout_seconds`, `max_image_pixels`), using `GeminiVisionAnalyzer` with `retry_options={"attempts": 1}` and `automatic_continuation=False` so the worker remains the sole retry owner (up to 2 retries on transient provider errors).
+  - `create_app` (`src/auditra/main.py`) and `POST /api/v1/audits/{audit_id}/evidence` (`src/auditra/api/audits.py`) default to `assess_image_quality` (`src/auditra/vision/quality.py`) honoring `settings.max_image_pixels` to emit non-blocking `QualityWarning` items synchronously without calling Gemini.
+  - `src/auditra/services/vision_boundary.py` re-exports the canonical models from `auditra.vision.contracts` and retains explicit `analyzer=` / `quality_assessor=` test dependency injection. In deployment, run `uv run --no-sync python -m auditra.worker` as a separate service alongside `uvicorn`.
 
 ### Render Deployment Checklist (API & Standalone Worker)
 

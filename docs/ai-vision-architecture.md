@@ -1,6 +1,6 @@
 # Auditra AI Vision Architecture (Batch 1 & Batch 2)
 
-This document describes the AI vision subsystem in `backend/src/auditra/vision/`. It distinguishes **implemented modules** (Batch 1 and Batch 2 Phases 1–5) from **pending dataset collection and worker wiring**.
+This document describes the AI vision subsystem in `backend/src/auditra/vision/` and its Batch 2 worker/upload integration. It distinguishes **implemented modules and runtime wiring** from **pending dataset collection and live evaluation**.
 
 ---
 
@@ -171,7 +171,11 @@ Implemented in `backend/evaluation/batch2_pilot/` and `backend/src/auditra/visio
 - **Metrics & Reports:** Produces `evaluation_results.json` and `evaluation_results.csv` with per-rule metrics, 4x4 confusion matrices, binary FP/FN definitions, insufficient-evidence/needs-review rates, schema-validation success rate, latency (`avg_latency_ms`, `median_latency_ms`), provider failure isolation, and **strictly separate** `dev` vs `held_out` reporting on `--split all`.
 - **Opt-In Live Safety:** Live Gemini inference requires explicit `--live` (plus `--confirm-held-out` when targeting `held_out` with frozen config) and `AUDITRA_GEMINI_API_KEY`; preflight verifies split coverage, provenance, image validation limits, and annotation readiness before sending API requests.
 
-## Pending Integration & Asset Collection
+## Integrated Worker & Upload Flow
 
-- **Real/Staged Dataset Collection:** Collect permitted non-sensitive dealership photos to expand `batch2_pilot` from `6` synthetic seed assets to `60–100` assets across all six rules and complete independent dual-annotator reconciliation for `held_out/`.
-- **Worker Integration (Issue #10):** Wire `VisionAnalysisService.analyze_job()` and retry scheduling into `backend/src/auditra/services/analysis.py`.
+- **Upload quality (`main.py`, `api/audits.py`):** `POST /api/v1/audits/{audit_id}/evidence` defaults to `assess_image_quality` (honoring `settings.max_image_pixels`), stores non-blocking `quality_warnings`, and maps `UnreadableImageError` to `400 INVALID_IMAGE` before storage writes without invoking Gemini.
+- **Standalone worker (`worker.py`, `services/jobs.py`):** `AnalysisWorker` and `process_one_job` default to `VisionAnalysisService` configured from `Settings`, sharing canonical `auditra.vision.contracts` models re-exported by `services/vision_boundary.py`. `GeminiVisionAnalyzer` configures `retry_options={"attempts": 1}` and `automatic_continuation=False` so `services/jobs.py` remains the sole retry owner (max 2 retries on transient provider errors).
+
+## Pending Dataset Collection & Live Evaluation (`#11`)
+
+- **Real/Staged Dataset Collection:** Collect permitted non-sensitive dealership photos to expand `batch2_pilot` from `6` synthetic `dev/` seed assets (`75` planned slots remaining, `0` `held_out/` images) to `60–100` assets across all six rules, complete independent dual-annotator reconciliation for `held_out/`, calibrate quality thresholds against real dealership photos, and run opt-in live Gemini evaluation.

@@ -1,6 +1,6 @@
 # Batch 2 Contract Compatibility Audit
 
-**Status:** Pending cross-team review (prepared under Issue `#11`; not yet approved by Uchit / Issue `#10` or Faaiz / Issue `#9`).
+**Status:** Reconciled on integration branch against merged Issue `#9` (`PR #12`) and Issue `#10` (`PR #14`) with unified `auditra.vision.contracts` wiring; pending cross-team PR review and sign-off from Uchit (`#10`), Veer (`#11`), and Faaiz (`#9`).
 
 This document compares the Batch 2 Python vision contracts and service outputs against the merged Batch 2 frontend DTOs and integration guide. No frontend files were modified.
 
@@ -70,13 +70,12 @@ This document compares the Batch 2 Python vision contracts and service outputs a
 
 2. **Service Envelope (`AnalysisJobResult`) vs. Frontend Job/Finding DTO Split (`AnalysisJobDto` / `ProposedFindingB2Dto`):**
    - `VisionAnalysisService.analyze_job()` returns `AnalysisJobResult` containing `{ finding, error_code, retryable, latency_ms, token_usage }`.
-   - The frontend reads `error_code` and `retryable` inside `AnalysisJobDto` (alongside worker-managed `status`, `attempt_count`, `max_attempts`, `created_at`, `completed_at`) and reads visual analysis inside `ProposedFindingB2Dto`.
-   - `latency_ms` and `token_usage` live on the service/worker boundary (`AnalysisJobResult`) for persistence and operational telemetry, and are **not** currently exposed on `ProposedFindingB2Dto`.
+   - The backend worker (`services/jobs.py`) persists `error_code` and `retryable` onto `analysis_jobs` (`AnalysisJobDto`) and `finding` fields onto `analysis_findings` (`ProposedFindingB2Dto`).
+   - `latency_ms` and `token_usage` remain on the service/worker boundary (`AnalysisJobResult`) for operational telemetry and evaluation reports, and are **not** persisted as database columns or exposed on `ProposedFindingB2Dto`.
 
 3. **When `quality_warnings` Are Populated (`UploadedEvidenceB2Dto` vs `ProposedFindingV2`):**
-   - `UploadedEvidenceB2Dto` anticipates `quality_warnings: QualityWarningDto[]` alongside uploaded evidence metadata.
-   - Currently, `assess_image_quality()` is invoked inside `VisionAnalysisService.analyze_job()` and attached to `ProposedFindingV2.quality_warnings`.
-   - **Handoff note for `#10`:** If upload endpoints need synchronous quality warnings prior to worker execution, the API/upload service can call `auditra.vision.quality.assess_image_quality()` directly.
+   - `main.py` (`create_app`) and `api/audits.py` (`POST /api/v1/audits/{audit_id}/evidence`) now wire `assess_image_quality(..., max_image_pixels=settings.max_image_pixels)` synchronously at upload time (without calling Gemini), persisting warnings on `evidence.quality_warnings` and returning them in `UploadedEvidenceB2Dto` and `GET /draft`.
+   - `VisionAnalysisService.analyze_job()` also runs `assess_image_quality()` on authorized evidence during worker execution, and `services/jobs.py` merges and deduplicates upload and analysis warnings cleanly onto `analysis_findings`.
 
 4. **Canonical Criterion Field Name (`rule_criterion`):**
    - `AnalysisJobInput` uses `rule_criterion` (not `observable_criterion`) to preserve Batch 1 contract consistency across `AnalysisRequest` and `AnalysisJobInput`.

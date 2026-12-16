@@ -1,8 +1,8 @@
 # Batch 2 Integration Contract
 
-**Status:** Canonical Batch 2 API, authentication, storage, worker, and cross-team integration specification (Phase 1 deliverable for Issue `#10`).
+**Status:** Canonical Batch 2 API, authentication, storage, worker, and cross-team integration specification (`#9` Frontend, `#10` Backend, `#11` Vision AI).
 
-> **Phase 1 boundary notice:** This document and the fixtures in [`examples/`](examples/) define the target Batch 2 wire contracts and architecture for `#10` (Backend), `#9` (Frontend), and `#11` (Vision AI). The Batch 2 backend endpoints, database migrations, durable S3-compatible storage backend, and standalone worker (`python -m auditra.worker`) are **planned for Phase 2** and are not yet implemented in `backend/`. Fixture payloads are fictional contract examples—never live responses from unimplemented endpoints—and must stay out of production request paths.
+> **Implementation status:** Batch 2 backend endpoints, database migrations (`20261215_0003`), private Local/S3-compatible storage, standalone worker (`python -m auditra.worker`), and the unified `VisionAnalysisService` / `assess_image_quality` integration are implemented in `backend/`. Fixture payloads in [`examples/`](examples/) remain synthetic contract examples and must stay out of production request paths.
 >
 > **Batch 1 preservation:** [`contracts/batch-1/`](../batch-1/) remains frozen and untouched. Existing Batch 1 routes (`/health/live`, `/health/ready`) and legacy `image/webp` evidence retrieval compatibility remain preserved alongside Batch 2.
 
@@ -277,7 +277,7 @@ Batch 2 introduces a pluggable `StorageBackend` protocol in `backend/src/auditra
 ## 8. Analysis Jobs & Standalone Worker Contract
 
 Batch 2 decouples Vision AI execution from FastAPI web requests into a standalone Python worker:
-- **Intended worker entrypoint (Phase 2):** `uv run python -m auditra.worker` (not yet implemented in Phase 1).
+- **Worker entrypoint:** `uv run python -m auditra.worker` (continuous polling) or `uv run python -m auditra.worker --once` (drain eligible jobs and exit). Default analyzer wiring routes through `auditra.vision.service.VisionAnalysisService` (`auditra.services.vision_boundary.build_default_vision_service`).
 - **No external broker:** Uses PostgreSQL `analysis_jobs`—no Celery, Redis, or RabbitMQ.
 - **Transactional creation:** `POST /api/v1/audits/{audit_id}/submissions` creates `analysis_jobs` rows (`status="pending"`, `attempt_count=0`, `max_attempts=3`) in the same DB transaction as `submissions`.
 - **Claiming & lease recovery:**
@@ -303,19 +303,19 @@ See [`examples/analysis-job.json`](examples/analysis-job.json).
 
 ## 9. Vision AI Integration Contract (`#11` Coordination)
 
-> **Ownership boundary:** `backend/src/auditra/vision/**` is owned by Veer Bora (`#11`). Issue `#11` is currently **OPEN** and not yet merged; therefore all Batch 2 vision symbols below distinguish existing Batch 1 types from **provisional Batch 2 interfaces** requiring confirmation with Veer before Phase 2/3 wiring.
+> **Ownership & integration:** `backend/src/auditra/vision/**` is owned by Veer Bora (`#11`), with worker/API boundary wiring in `backend/src/auditra/services/vision_boundary.py`. Issue `#11` dataset collection and live evaluation remain open; all active Python contract models are unified on `auditra.vision.contracts`.
 
 ### Interface Status Matrix
 
 | Symbol / Function | Status | Contract Summary |
 |---|---|---|
-| `AnalysisRequest`, `ProposedFinding`, `ProcessingStatus`, `ProposedOutcome`, `VisionAnalyzer` | **Existing Implemented (Batch 1)** | Defined in `backend/src/auditra/vision/contracts.py`; zero FastAPI/SQLAlchemy/storage/SDK imports. Preserved for Batch 1 compatibility. |
-| `QualityWarningCode`, `QualityWarning` | **Provisional (`#11` / `#9` aligned)** | `code` in `{low_resolution, blurry, too_dark, too_bright, framing_warning, ambiguous_view}`, `severity: "warning"`, `guidance: str` (1..240 chars). |
-| `QualityAssessmentResult` / `assess_image_quality(image_bytes, media_type)` | **Provisional (`#11` coordination)** | Issue `#11` specifies `assess_image_quality(...) -> list[QualityWarning]`; Issue `#10` also references a `QualityAssessmentResult` wrapper (`warnings: list[QualityWarning]`, readable/metadata). Confirm exact return type (`list[QualityWarning]` vs `QualityAssessmentResult`) with Veer. |
-| `BoundingRegion` | **Provisional (`#11` / `#9` aligned)** | `{ evidence_id, label, x_min, y_min, x_max, y_max }` with normalized `[0.0, 1.0]` coordinates (`0 <= x_min < x_max <= 1`, `0 <= y_min < y_max <= 1`). Invalid or mismatched regions are stripped without discarding valid observations. |
-| `EvidenceInput`, `ReferenceImageInput`, `AnalysisJobInput` | **Provisional (`#11` coordination)** | `AnalysisJobInput` carries `job_id`, `audit_id`, `submission_id`, `submission_version`, `rule_id`, `rule_version`, `rule_category`, `rule_criterion`, `required_view`, `na_eligible`, `evidence_items: list[EvidenceInput]`, `reference_image: ReferenceImageInput | None`, `prompt_version`, `model_name`. |
-| `ProposedFindingV2`, `AnalysisJobResult` | **Provisional (`#11` coordination)** | `AnalysisJobResult` wraps `finding: ProposedFindingV2` (`advisory_only: true`, `bounding_regions`, `quality_warnings`, `model_name`, `prompt_version`) plus `error_code: str | None`, `retryable: bool`, `latency_ms: int | None`. |
-| `MultiRuleVisionAnalyzer` / `VisionAnalysisService` | **Provisional (`#11` coordination)** | Issue `#11` names `VisionAnalysisService.analyze_job(job: AnalysisJobInput) -> AnalysisJobResult`; Issue `#10` prompt references protocol `MultiRuleVisionAnalyzer`. Confirm exact protocol/class name (`MultiRuleVisionAnalyzer` protocol satisfied by `VisionAnalysisService`) with Veer in Phase 2. |
+| `AnalysisRequest`, `ProposedFinding`, `ProcessingStatus`, `ProposedOutcome`, `VisionAnalyzer` | **Implemented (Batch 1)** | Defined in `backend/src/auditra/vision/contracts.py`; zero FastAPI/SQLAlchemy/storage/SDK imports. Preserved for Batch 1 compatibility. |
+| `QualityWarningCode`, `QualityWarning` | **Implemented & Unified** | `code` in `{low_resolution, blurry, too_dark, too_bright, framing_warning, ambiguous_view}`, `severity: "warning"`, `guidance: str` (1..240 chars). |
+| `assess_image_quality(image_bytes, media_type, max_image_pixels=...)` | **Implemented & Wired** | Defined in `backend/src/auditra/vision/quality.py`; returns `list[QualityWarning]` and raises `UnreadableImageError` on corrupt/spoofed images. Wired as the default upload assessor in `main.py` / `api/audits.py` and in `VisionAnalysisService`. |
+| `BoundingRegion` | **Implemented & Unified** | `{ evidence_id, label, x_min, y_min, x_max, y_max }` with normalized `[0.0, 1.0]` coordinates (`0 <= x_min < x_max <= 1`, `0 <= y_min < y_max <= 1`). Invalid or absent-object regions are suppressed without discarding valid observations. |
+| `EvidenceInput`, `ReferenceImageInput`, `AnalysisJobInput` | **Implemented & Unified** | `AnalysisJobInput` carries `job_id`, `audit_id`, `submission_id`, `submission_version`, `rule_id`, `rule_version`, `rule_category`, `rule_criterion`, `required_view`, `na_eligible`, `evidence_items: list[EvidenceInput]`, `reference_image: ReferenceImageInput | None`, `reference_image_required: bool`, `prompt_version`, `model_name`. Worker (`services/jobs.py`) enforces nonempty authorized `evidence_items`. |
+| `ProposedFindingV2`, `TokenUsage`, `AnalysisJobResult` | **Implemented & Unified** | `AnalysisJobResult` wraps `finding: ProposedFindingV2` (`advisory_only: true`, `bounding_regions`, `quality_warnings`, `model_name`, `prompt_version`, `completed_at`) plus `error_code: str | None`, `retryable: bool`, `latency_ms: int | None`, `token_usage: TokenUsage | None`. |
+| `MultiRuleVisionService` / `VisionAnalysisService` | **Implemented & Wired** | Canonical `MultiRuleVisionService` protocol in `vision/contracts.py` implemented by `VisionAnalysisService.analyze_job(job: AnalysisJobInput) -> AnalysisJobResult`; wired as the default analyzer in `worker.py` and `services/jobs.py`. |
 
 ### Vision Invariants
 1. **Advisory-only:** Every finding enforces `advisory_only == true`; AI never approves, rejects, or closes an audit.
@@ -401,8 +401,8 @@ Faaiz Ansari's Batch 2 frontend (`apps/web/`, merged via PR `#12`) integrates th
   - `apps/web/src/lib/api.ts` and backend routes match on `due_after`/`due_before`/`overdue_only` audit filters, `CSRF_INVALID` / `ORIGIN_UNTRUSTED` error codes, `assigned_dealer_user_id` outlet mapping, `ChecklistVersionDto` clone response, sequential multi-rule `request_retake` calls while already in `retake_requested`, `replace_evidence_id` draft replacement, `reject_na` non-terminal behavior (`in_review`), and retake carry-forward across submission versions.
 - **Remaining unresolved / staging items:**
   1. Hosted Vercel `~4.5 MiB` serverless payload ceiling against valid `4.5–10 MiB` multipart uploads on `/api/proxy` (verified locally up to `9.16 MiB`; hosted staging still pending).
-  2. Hosted `AUDITRA_TRUSTED_ORIGINS` + `BACKEND_API_BASE_URL` wiring between Vercel and Render.
-  3. Final `#11` vision integration (`VisionAnalysisService.analyze_job` and `assess_image_quality` — Issue `#11` remains `OPEN`).
+  2. Hosted `AUDITRA_TRUSTED_ORIGINS` + `BACKEND_API_BASE_URL` wiring between Vercel and Render, plus running the standalone Render `auditra.worker` service alongside the API service.
+  3. Issue `#11` real/staged dataset collection (`6` synthetic `dev/` images + `75` planned slots, `0` `held_out/` images), independent dual-annotator reconciliation, quality-threshold calibration, and opt-in live Gemini evaluation.
 
 ---
 
