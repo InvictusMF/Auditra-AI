@@ -1,130 +1,183 @@
-# Auditra AI
+<div align="center">
+  <img src="apps/web/src/app/icon.svg" alt="Auditra AI mark" width="44" height="44" />
+  <h1>Auditra AI</h1>
+  <p><strong>Photo-based compliance reviews for dealership teams.</strong></p>
+  <p>Dealers submit photos against a checklist. Gemini suggests findings. Auditors inspect the evidence, request retakes, and make the final call.</p>
+  <p>
+    <a href="#product-tour">Product tour</a> ·
+    <a href="#run-locally">Run locally</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="#ai-evaluation-and-limitations">AI evaluation</a> ·
+    <a href="#development-privacy-and-team">Development</a>
+  </p>
+</div>
 
-**Current milestone: Batch 1 — First photo-to-finding audit**
+<p align="center">
+  <img
+    src="docs/assets/readme/auditor-review-workspace.png"
+    alt="Auditra AI auditor review workspace showing a submitted checkout counter photo with a bounding box over stacked boxes, an approved reference photo below it, an advisory Gemini fail proposal, and human decision and retake controls."
+    width="100%"
+  />
+</p>
+<p align="center"><em>Demo fixture view showing private counter evidence, bounding overlay, advisory AI proposal, and auditor controls.</em></p>
 
-Auditra AI is a visual compliance auditing platform for dealership and retail outlets. Multi-outlet retail chains rely on manual photo checks that miss framing problems and lose correction history; Auditra AI pairs structured photo capture with advisory vision checks and human auditor sign-off.
+---
 
-**Batch 1 pilot flow:** Voltra Electronics Retail assigns an audit for its Sector 17 flagship outlet (`aud_2026_12_voltra_s17`). A dealer uploads a photo for `rule_counter_unobstructed`; Gemini Vision AI analyzes the frame asynchronously (`completed`, `provider_unavailable`, or `failed`), and an auditor retrieves the private photo and advisory finding independently. If the image crops out the customer approach path, the vision layer proposes `insufficient_evidence` so the auditor can request a retake instead of guessing.
+## Product tour
 
-## What Runs Today vs. Planned Roadmap
+**Illustrative example:** A dealer photographs a counter for `rule_counter_unobstructed` but crops out the approach path. Local upload checks warn only on blur, darkness, or resolution. Gemini reviews the frame beside any approved reference and proposes `insufficient_evidence` (`advisory_only: true`) instead of guessing. Comparing the photo against the reference, the auditor separates missing context from a failed rule, requests a retake, and decides once the replacement arrives.
 
-- **Implemented today (Batch 1):**
-  - FastAPI backend (`backend/`) serving `GET /health/live`, `GET /health/ready`, and all four Batch 1 endpoints (`GET /api/v1/audits/{audit_id}`, `POST /api/v1/audits/{audit_id}/rules/{rule_id}/evidence`, `GET /api/v1/evidence/{evidence_id}/file`, `GET /api/v1/audits/{audit_id}/rules/{rule_id}/finding`).
-  - PostgreSQL SQLAlchemy 2 schema (`companies`, `outlets`, `checklists`, `checklist_rules`, `audits`, `audit_rules`, `evidence`, `analysis_findings`), Alembic migrations (`20261214_0001` and `20261214_0002`), and idempotent canonical seed (`python -m auditra.seed`).
-  - Private filesystem evidence storage (`backend/storage/evidence`), Pillow image validation, and development-only `X-Auditra-User-Id` access boundaries (`usr_dealer_s17` / `usr_auditor_01`).
-  - Gemini Vision AI adapter (`auditra.vision.gemini.GeminiVisionAnalyzer`) using the `google-genai` Interactions API, background worker dispatcher (`AnalysisDispatcher`), CLI runner (`python -m auditra.vision.cli`), and four-photo batch evaluator (`python -m auditra.vision.evaluate`).
-  - Next.js App Router web app (`apps/web/`) with Dealer Submission (`/dealer`), Auditor Review (`/auditor`), and System Status (`/`, `/status`).
+| Role | Responsibilities | Permissions & visibility |
+|---|---|---|
+| **Admin** | Manages outlets and accounts, publishes immutable checklists/references, assigns audits, and monitors progress. | Management access plus **read-only** audit oversight; cannot upload evidence or decide reviews. |
+| **Dealer** | Uploads JPEG/PNG photos (`10 MiB` max each, `20` max per submission), checks warnings, saves drafts, requests `N/A`, and submits retakes. | Assigned outlet only. Sees open retake reasons/deadlines and completed approved outcomes—never draft AI findings or internal notes. |
+| **Auditor** | Compares private evidence with references and toggleable overlays, confirms/overrides AI findings, records manual decisions, or requests retakes. | Assigned audits only. Holds sole authority; audits complete (`review_completed`) when all applicable rules have terminal decisions and no open retakes. |
 
-### Three-Batch Project Roadmap
+<details>
+<summary>Demo capture: Mobile dealer upload screen (synthetic fixture)</summary>
+<p align="center">
+  <img
+    src="docs/assets/readme/dealer-mobile-view.png"
+    alt="Mobile dealer audit view showing rule requirements, approved reference counter image, and attached counter photo preview."
+    width="340"
+  />
+</p>
+<p align="center"><em>390 px mobile demo capture using synthetic fixtures and test accounts.</em></p>
+</details>
 
-- **Batch 1 (Current):** First photo-to-finding audit (`rule_counter_unobstructed` end-to-end flow).
-- **Batch 2 (Planned):** Authentication, role permissions, six-rule auditing, audit assignments, review, and baseline scoring.
-- **Batch 3 (Planned):** Corrective action automation, re-verification, analytics, reporting, and release verification.
+---
 
-## Windows Quick Start (PowerShell)
+## Run locally
 
-Start with this repository open at its root directory. Detailed native PostgreSQL instructions, Gemini configuration, and troubleshooting live in [`docs/development.md`](docs/development.md).
+All commands target **Windows PowerShell 5.1+** from the stated directory (`python -m uv` if `uv` is not on `PATH`). **Prerequisites:** Python `3.12+` with [uv](https://docs.astral.sh/uv/), Node.js `20+`, and PostgreSQL `16+` (Docker Desktop for [`compose.yaml`](compose.yaml) or native PostgreSQL).
 
-### Prerequisites
+### 1. Clone, database, and env files
 
-- Node.js 20+ (with `npm.cmd`)
-- Python 3.12+ and [`uv`](https://docs.astral.sh/uv/) (invoke `python -m uv` if `uv` is not directly on `PATH`)
-- Local PostgreSQL 16/18 installation (or Docker Desktop for `compose.yaml`)
-
-### 1. Create Local Environment Files Safely
-
-**Terminal 1 — working directory: repository root**
+**Repository root (`Auditra-AI`):**
 
 ```powershell
+git clone https://github.com/InvictusMF/Auditra-AI.git
+Set-Location Auditra-AI
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
-if (-not (Test-Path apps\web\.env.local)) { Copy-Item .env.example apps\web\.env.local }
+docker compose up -d
 ```
 
-Update `backend\.env` with your PostgreSQL credentials (`AUDITRA_DATABASE_URL`, and optionally `AUDITRA_GEMINI_API_KEY` for live vision inference).
+For native Windows PostgreSQL, create `auditra`, `auditra_dev`, and `auditra_test` via [`docs/development.md`](docs/development.md#option-b-existing-native-postgresql-on-windows). Then create local env files from repository root:
 
-### 2. Install Dependencies
+```powershell
+if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
+if (-not (Test-Path apps\web\.env.local)) {
+  Set-Content -Path apps\web\.env.local -Value "BACKEND_API_BASE_URL=http://localhost:8000"
+}
+```
 
-**Terminal 1 — working directory: `backend/`**
+- `backend/.env` stores `AUDITRA_DATABASE_URL`, `AUDITRA_SESSION_SECRET`, and optional `AUDITRA_GEMINI_API_KEY` (server-only).
+- `apps/web/.env.local` sets the server-only proxy target `BACKEND_API_BASE_URL`. Leave `AUDITRA_GEMINI_API_KEY` blank to run offline (`provider_unavailable` persists and auditors decide manually). Never target hosted databases.
+
+### 2. Install, migrate, seed, and bootstrap
+
+**Directory `backend/`:**
 
 ```powershell
 Set-Location backend
 uv sync --dev
+uv run alembic upgrade head
+uv run python -m auditra.seed
+uv run python -m auditra.bootstrap_admin --email admin@voltra.example --full-name "Admin User"
 ```
 
-**Terminal 1 — working directory: `apps/web/`** (use `npm.cmd` in PowerShell if `npm.ps1` execution is disabled)
+`auditra.seed` creates sample outlets (`VOL-S17`, `VOL-S22`), checklists, an assignment, and `pending_activation` placeholders (no default passwords). `bootstrap_admin` prompts interactively for a password (12+ chars, letters and digits).
+
+**Directory `apps/web/`:**
 
 ```powershell
 Set-Location ..\apps\web
 npm.cmd install
 ```
 
-### 3. Start PostgreSQL, Run Migrations, and Seed Data
+### 3. Run services and verify
 
-Ensure local PostgreSQL is running (native Windows service or `docker compose up -d` from repository root — see [`docs/development.md`](docs/development.md#option-b-existing-native-postgresql-on-windows)).
+Start three terminals (and add `--once` on the worker to drain pending jobs and exit cleanly):
 
-**Terminal 1 — working directory: `backend/`**
-
-```powershell
-Set-Location backend
-uv run alembic upgrade head
-uv run python -m auditra.seed
-```
-
-### 4. Start the Backend API and Web App
-
-Keep these running in separate terminals:
-
-**Terminal 1 — Backend API (`backend/`)**
+**Terminals 1 & 2 (`backend/`):**
 
 ```powershell
 uv run uvicorn auditra.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-**Terminal 2 — Web App (`apps/web/`)**
+```powershell
+uv run python -m auditra.worker
+```
+
+**Terminal 3 (`apps/web/`):**
 
 ```powershell
 npm.cmd run dev
 ```
 
-### 5. Local URLs and Expected Result
+- **Checks (`http://localhost:8000`):** `/health/live` (`200`, process up) and `/health/ready` (`200` when PostgreSQL responds, `503` otherwise).
+- **Web UI (`http://localhost:3000`):** Check `/status`, sign in at `/login` as Admin, issue activation links under `/admin/accounts` for `dealer.s17@voltra.example` and `auditor.01@voltra.example`, activate at `/activate`, then test `/dealer` and `/auditor`.
 
-| Surface | URL | Expected Visible Result |
-|---|---|---|
-| Status Home | `http://localhost:3000/` | Displays **Batch 1 Pilot · rule_counter_unobstructed**, navigation cards, **API connectivity: Reachable**, and **Database readiness: Ready** |
-| Dealer Submission | `http://localhost:3000/dealer` | Loads `aud_2026_12_voltra_s17`, validates & previews JPEG/PNG/WebP counter photos, and submits evidence (`201 Created`) |
-| Auditor Review | `http://localhost:3000/auditor` | Independently retrieves private evidence image and advisory AI finding (`pending` / `processing` / `completed` / `provider_unavailable` / `failed`) |
-| System Status | `http://localhost:3000/status` | Dedicated runtime API connectivity & PostgreSQL readiness view |
-| API Liveness | `http://localhost:8000/health/live` | HTTP `200` JSON: `{"status":"live","service":"auditra-api","version":"0.1.0"}` |
-| API Readiness | `http://localhost:8000/health/ready` | HTTP `200` JSON when PostgreSQL is reachable (`{"status":"ready","service":"auditra-api","database":"connected","detail":null}`), or HTTP `503` when unreachable |
+<details>
+<summary>Optional Gemini setup & Windows troubleshooting</summary>
 
-## Verification Checklist
+1. Add `AUDITRA_GEMINI_API_KEY` and `AUDITRA_GEMINI_MODEL` in `backend/.env`, then restart FastAPI and `auditra.worker`.
+2. **Port `5432` busy:** Update `POSTGRES_PORT` in `.env` and `AUDITRA_DATABASE_URL` in `backend/.env`.
+3. **Post-login `401`:** Browse `http://localhost:3000` matching `AUDITRA_TRUSTED_ORIGINS`. Guides: [`backend/README.md`](backend/README.md), [`apps/web/README.md`](apps/web/README.md), [`docs/development.md`](docs/development.md).
 
-Run these checks from their stated working directories:
+</details>
 
-- **Backend unit & PostgreSQL integration tests (`backend/`):**
-  ```powershell
-  uv run pytest -v
-  ```
-- **Frontend tests, lint, typecheck, and build (`apps/web/`):**
-  ```powershell
-  npm.cmd test; npm.cmd run lint; npm.cmd run typecheck; npm.cmd run build
-  ```
+---
 
-## Directory Guide
+## Architecture
 
-- [`apps/web/`](apps/web/README.md) — Next.js App Router frontend, Dealer Submission, Auditor Review, and runtime status UI.
-- [`backend/`](backend/README.md) — FastAPI service, Alembic migrations, seeding, private evidence storage, tests, and `auditra.vision`.
-- [`contracts/batch-1/`](contracts/batch-1/README.md) — Batch 1 API contract and canonical JSON fixtures.
-- [`docs/architecture.md`](docs/architecture.md) — Component boundaries and Batch 1 photo-to-finding data flow.
-- [`docs/development.md`](docs/development.md) — Detailed Windows setup, native PostgreSQL setup, Gemini config, and troubleshooting.
-- [`AGENTS.md`](AGENTS.md) — Shared rules for contributors and coding agents.
-- [`.github/`](.github/ISSUE_TEMPLATE/implementation.yml) — Reusable implementation issue form and PR template.
+Browser requests hit Next.js `/api/proxy/*`, which forwards allowlisted routes, `HttpOnly` session cookies (`SameSite=Lax`), `Origin`, and `X-CSRF-Token` to FastAPI. PostgreSQL stores domain state and acts as the `FOR UPDATE SKIP LOCKED` job queue, while the worker reads private evidence and reference bytes from storage before invoking Gemini.
 
-## Batch 1 Team Ownership (Three Parallel Issues)
+```mermaid
+flowchart TD
+  B["Browser UI<br/>(Admin / Dealer / Auditor)"] -->|"Session cookies + X-CSRF-Token"| N["Next.js Proxy<br/>(/api/proxy/*)"]
+  N -->|"Allowlisted REST + image streams"| A["FastAPI API<br/>(Auth, Validation, Quality Warnings)"]
+  A -->|"Transactions, jobs & findings"| P["PostgreSQL<br/>(Row locks & SKIP LOCKED queue)"]
+  A -->|"Private opaque keys (SHA-256)"| S["Private Storage<br/>(Local disk or S3-compatible)"]
+  W["Standalone Worker<br/>(python -m auditra.worker)"] -->|"Claim pending / expired jobs"| P
+  W -->|"Read private evidence & references"| S
+  W -->|"Advisory analysis"| G["Gemini Interactions API<br/>(google-genai)"]
+  G -->|"ProposedFinding + regions"| W
+  W -->|"Fenced finding update"| P
+```
 
-| Teammate | Ownership Area | Starting Location |
-|---|---|---|
-| **Faaiz** | Dealer and auditor web screens and frontend integration | [`apps/web/`](apps/web/README.md) |
-| **Uchit** | Seeded audit, database persistence, private evidence API, and backend integration | [`backend/`](backend/README.md) |
-| **Veer** | Image analysis, Gemini adapter, and evaluation examples | [`backend/src/auditra/vision/contracts.py`](backend/src/auditra/vision/contracts.py) |
+- **Web (`apps/web/`):** Next.js 15 App Router, React 19, TypeScript, Tailwind CSS v4 (verified Vercel target; standard `~4.5 MiB` serverless payload limits sit below the backend's `10 MiB` cap unless container-hosted or backed by signed uploads).
+- **Backend & Worker (`backend/`):** Python 3.12+, FastAPI, SQLAlchemy 2, Alembic, Argon2id, Pillow (`verify()`/`load()`, quality warnings), and `LocalEvidenceStorage` / `boto3` S3 storage (Render container target; multi-process hosting requires shared PostgreSQL and S3 storage).
+- **Vision (`auditra.vision`):** Runtime default `gemini-4-hydrogen` (`b2-v1.0` prompt, `30s` timeout); `contracts.py` imports without FastAPI, SQLAlchemy, storage, or SDK dependencies.
+
+---
+
+## AI evaluation and limitations
+
+Gemini findings are strictly advisory (`advisory_only: true`), keeping `insufficient_evidence` and `needs_review` separate from `pass`/`fail` while human auditors decide outcomes.
+
+An authorized **December 16, 2026** free-tier run tested `gemini-3.5-flash-lite` (prompt `b2-v1.0`, offline face-blurred/EXIF-stripped photos, no human labels in prompts—separate from runtime default `gemini-4-hydrogen`) against single-reviewer labels (`reviewer_uchit`) across `111` photos and `125` cases covering five rules (`rule_reference_display_match` remained untested with zero reference baselines):
+
+| Split | Scope | Exact match | `insufficient_evidence` | Binary `fail` breakdown |
+|---|---|---|---|---|
+| **Development (`dev`)** | `64` cases (`5` rules) | `31.25%` (`20/64`) | `59.38%` (`38/64`) | `26` pass/fail pairs (`3` TP, `17` TN, `3` FP, `3` FN) |
+| **Held-out (`held_out`, frozen)** | `61` cases (`5` rules, `4` failures) | `29.51%` (`18/61`) | `52.46%` (`32/61`) | `29` pass/fail pairs (`0` TP, `18` TN, `10` FP, `1` FN) |
+
+`100%` schema compliance checks JSON format and geometry filtering, not judgement accuracy or production readiness, and passing software tests does not measure model accuracy. Retail-counter criteria paired with automotive showroom photography drove high `insufficient_evidence` abstentions on counter/display rules (`0%`–`21.4%` exact match), while domain-neutral `rule_inspection_area_clean` scored `70.0%` (`dev`) and `68.75%` (`11/16`, `held_out`). Sparse failures (`4/61`) and single-reviewer bias limit generalizability. See [`docs/reports/batch-2-verification.md`](docs/reports/batch-2-verification.md).
+
+---
+
+## Development, privacy, and team
+
+Run backend tests only against disposable `_test` databases (`AUDITRA_TEST_DATABASE_URL`):
+
+- **Backend (`backend/`):** `uv run pytest -v` · `uv run python -c "import auditra.vision.contracts as c; print(c.AnalysisJobInput.__name__)"`
+- **Frontend (`apps/web/`):** `npm.cmd test; npm.cmd run lint; npm.cmd run typecheck; npm.cmd run build` · `npm.cmd run test:e2e` *(Playwright + `axe-core` against `tests/stub-upstream.mjs`)*
+
+**Privacy boundaries:** Private evidence streams only via authenticated `private, no-store` routes without public URLs. Only the historical offline evaluation set received one-off face/EXIF redaction; **runtime uploads are sent to Gemini unredacted** when `AUDITRA_GEMINI_API_KEY` is configured.
+
+**Docs:** [`backend/README.md`](backend/README.md) · [`apps/web/README.md`](apps/web/README.md) · [`docs/development.md`](docs/development.md) · [`docs/ai-vision-architecture.md`](docs/ai-vision-architecture.md) · [`contracts/batch-2/README.md`](contracts/batch-2/README.md)
+
+**Planned next steps:** Dealership-specific checklist criteria, balanced non-compliant examples, approved reference baselines, and presigned hosted uploads.
+
+**Team:** Muhammad Faaiz Ansari ([@InvictusMF](https://github.com/InvictusMF), frontend) · Uchit Bhirud ([@uchitbhirud2007-boop](https://github.com/uchitbhirud2007-boop), backend & annotations) · Veer Bora ([@veerbora019-star](https://github.com/veerbora019-star), vision & evaluation). No `LICENSE` file is committed in this repository; ask maintainers via [GitHub issues](https://github.com/InvictusMF/Auditra-AI/issues) or [pull requests](https://github.com/InvictusMF/Auditra-AI/pulls) before assuming redistribution terms.
