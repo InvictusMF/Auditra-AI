@@ -2110,8 +2110,9 @@ def _apply_single_reviewer_case_judgment(
     images_by_id: dict[str, dict[str, Any]],
     raw_annotator_missing: bool = False,
     intake_batch: str | None = None,
+    review_methodology: Literal["dual_reviewer", "single_reviewer"] = "dual_reviewer",
 ) -> dict[str, Any]:
-    """Update a single manifest case with Reviewer 1's judgment while keeping held_out protected."""
+    """Update a single manifest case with Reviewer 1's judgment (provisional dual-pending or approved single-reviewer)."""
     valid_outcomes = {o.value for o in ProposedOutcome}
     o1 = row.get("expected_outcome", "").lower()
     if o1 not in valid_outcomes:
@@ -2144,21 +2145,37 @@ def _apply_single_reviewer_case_judgment(
     lims_manifest = (
         lims_raw
         if lims_raw
-        else "Not supplied by Reviewer 1 in single-reviewer export; pending full limitations & Reviewer 2 check."
+        else (
+            "Not supplied by Reviewer 1 in single-reviewer export; single-reviewer human judgment limitations apply."
+            if review_methodology == "single_reviewer"
+            else "Not supplied by Reviewer 1 in single-reviewer export; pending full limitations & Reviewer 2 check."
+        )
     )
     split = str(case.get("split") or "")
-    if split == "dev":
-        gt_tier = "provisional_single_reviewer_dev"
+    if split == "dev" or review_methodology == "single_reviewer":
+        gt_tier = (
+            "approved_single_reviewer_batch2"
+            if review_methodology == "single_reviewer"
+            else "provisional_single_reviewer_dev"
+        )
         case["expected_outcome"] = o1
         case["annotation_status"] = "annotated_single"
         case["annotation"] = {
             "expected_outcome": o1,
             "supporting_evidence": ev1,
             "known_visual_limitations": lims_manifest,
-            "annotation_source": "provisional_single_reviewer_human",
+            "annotation_source": (
+                "approved_single_reviewer_human"
+                if review_methodology == "single_reviewer"
+                else "provisional_single_reviewer_human"
+            ),
             "annotator_1": rec1,
             "annotator_2": None,
-            "agreement": "pending",
+            "agreement": (
+                "not_applicable_single_reviewer"
+                if review_methodology == "single_reviewer"
+                else "pending"
+            ),
             "reconciliation_decision": None,
             "reconciliation_rationale": None,
         }
@@ -2181,7 +2198,13 @@ def _apply_single_reviewer_case_judgment(
 
     for img_id in case.get("evidence_image_ids", []):
         img_rec = images_by_id.get(img_id)
-        if img_rec is not None and img_rec.get("rule_id") == case.get("rule_id"):
+        if img_rec is not None and (
+            img_rec.get("rule_id") == case.get("rule_id")
+            or (
+                review_methodology == "single_reviewer"
+                and img_rec.get("annotation_status") != "annotated_single"
+            )
+        ):
             img_rec["expected_outcome"] = case["expected_outcome"]
             img_rec["annotation_status"] = case["annotation_status"]
             img_rec["annotation"] = dict(case["annotation"])
@@ -2196,7 +2219,13 @@ def _apply_single_reviewer_case_judgment(
         "reference_image_id": case.get("reference_image_id") or "",
         "ground_truth_tier": gt_tier,
         "held_out_safeguard_status": (
-            "blocked_pending_reviewer_2_reconciliation" if split == "held_out" else "dev_single_reviewer_provisional"
+            "approved_single_reviewer_methodology"
+            if review_methodology == "single_reviewer"
+            else (
+                "blocked_pending_reviewer_2_reconciliation"
+                if split == "held_out"
+                else "dev_single_reviewer_provisional"
+            )
         ),
         "annotator_1_id": ann_id,
         "annotator_1_outcome": o1,
@@ -2250,16 +2279,38 @@ def _write_provisional_ground_truth_files(
     missing_field_counts: dict[str, int],
     provisional_records: list[dict[str, Any]],
     extra_metadata: dict[str, Any] | None = None,
+    review_methodology: Literal["dual_reviewer", "single_reviewer"] = "dual_reviewer",
+    authorization_note: str | None = None,
 ) -> tuple[Path, Path]:
-    """Write provisional single-reviewer JSON and CSV artifacts cleanly."""
-    prov_json = dataset_dir / "provisional_single_reviewer_ground_truth.json"
-    prov_csv = dataset_dir / "provisional_single_reviewer_ground_truth.csv"
+    """Write provisional or approved single-reviewer JSON and CSV artifacts cleanly."""
+    is_single = review_methodology == "single_reviewer"
+    prov_json = dataset_dir / (
+        "single_reviewer_ground_truth.json"
+        if is_single
+        else "provisional_single_reviewer_ground_truth.json"
+    )
+    prov_csv = dataset_dir / (
+        "single_reviewer_ground_truth.csv"
+        if is_single
+        else "provisional_single_reviewer_ground_truth.csv"
+    )
     payload: dict[str, Any] = {
-        "ground_truth_tier": "provisional_single_reviewer",
-        "warning": (
-            "PROVISIONAL SINGLE-REVIEWER DATASET ONLY. Reviewer 2 is absent; "
-            "held_out remains strictly unverified and blocked from live/held-out evaluation."
+        "review_methodology": review_methodology,
+        "ground_truth_tier": (
+            "approved_single_reviewer_batch2"
+            if is_single
+            else "provisional_single_reviewer"
         ),
+        "warning": (
+            "APPROVED SINGLE-REVIEWER BATCH 2 GROUND TRUTH. Reviewer 2, agreement statistics, "
+            "and adjudication are intentionally absent without fabrication."
+            if is_single
+            else (
+                "PROVISIONAL SINGLE-REVIEWER DATASET ONLY. Reviewer 2 is absent; "
+                "held_out remains strictly unverified and blocked from live/held-out evaluation."
+            )
+        ),
+        "authorization_note": authorization_note,
         "dataset_version": dataset_version,
         "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "annotator_id": ann_id,
@@ -2288,8 +2339,14 @@ def apply_single_reviewer_annotations(
     dataset_dir: Path,
     annotator1_csv: Path,
     manifest_path: Path | None = None,
+    review_methodology: Literal["dual_reviewer", "single_reviewer"] = "dual_reviewer",
+    authorization_note: str | None = None,
+    cloud_processing_authorized: bool = False,
+    permission_reference: str | None = None,
 ) -> SingleReviewerGroundTruthReport:
-    """Record genuine Reviewer 1 judgments into provisional artifacts and manifest.json without bypassing held-out dual-review."""
+    """Record genuine Reviewer 1 judgments into provisional artifacts and manifest.json (or approved single-reviewer ground truth)."""
+    from auditra.vision.evaluate import Batch2Manifest
+
     manifest_path = manifest_path or (dataset_dir / "manifest.json")
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
@@ -2332,6 +2389,7 @@ def apply_single_reviewer_annotations(
             ann_id=ann_id,
             dataset_version=dataset_version,
             images_by_id=images_by_id,
+            review_methodology=review_methodology,
         )
         split = str(case.get("split") or "")
         outcomes_by_split[split][rec["annotator_1_outcome"]] += 1
@@ -2341,15 +2399,53 @@ def apply_single_reviewer_annotations(
             provisional_ho += 1
         provisional_records.append(rec)
 
-    manifest["dataset_status"] = "incomplete"
+    manifest["review_methodology"] = review_methodology
+    if review_methodology == "single_reviewer":
+        manifest["designated_reviewer_id"] = ann_id
+        manifest["single_reviewer_authorization_note"] = (
+            authorization_note
+            or (
+                f"Official Batch 2 single-reviewer methodology approved for designated reviewer '{ann_id}'. "
+                "Second reviewer, inter-annotator agreement, and reconciliation are intentionally not required."
+            )
+        )
+        manifest["dataset_status"] = "complete" if unannotated == 0 else "incomplete"
+    else:
+        manifest["dataset_status"] = "incomplete"
+
+    if cloud_processing_authorized:
+        resolved_perm_ref = (permission_reference or "").strip()
+        if not resolved_perm_ref:
+            raise ValueError(
+                "cloud_processing_authorized=True requires a non-blank permission_reference."
+            )
+        for img_rec in manifest.get("images", []):
+            img_rec["permission_granted"] = True
+            img_rec["permission_reference"] = resolved_perm_ref
+            img_rec["license"] = "private-client-authorized-gemini-eval"
+            prov = str(img_rec.get("provenance") or "")
+            if "cloud transmission pending explicit permission" in prov:
+                img_rec["provenance"] = prov.replace(
+                    "cloud transmission pending explicit permission.",
+                    f"cloud processing authorized ({resolved_perm_ref}).",
+                )
+
+    Batch2Manifest.model_validate(manifest)
+
     _backup_private_state(
         dataset_dir,
         [
             manifest_path,
             dataset_dir / "provisional_single_reviewer_ground_truth.json",
             dataset_dir / "provisional_single_reviewer_ground_truth.csv",
+            dataset_dir / "single_reviewer_ground_truth.json",
+            dataset_dir / "single_reviewer_ground_truth.csv",
         ],
-        label="pre_single_reviewer",
+        label=(
+            "pre_approved_single_reviewer"
+            if review_methodology == "single_reviewer"
+            else "pre_single_reviewer"
+        ),
     )
     _archive_stale_reconciled_outputs(dataset_dir, label="stale_after_single_reviewer")
     _atomic_write_text(manifest_path, json.dumps(manifest, indent=2) + "\n")
@@ -2364,6 +2460,8 @@ def apply_single_reviewer_annotations(
         outcomes_by_split=outcomes_dict,
         missing_field_counts=validation.missing_field_counts,
         provisional_records=provisional_records,
+        review_methodology=review_methodology,
+        authorization_note=manifest.get("single_reviewer_authorization_note"),
     )
 
     return SingleReviewerGroundTruthReport(
@@ -2752,7 +2850,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--apply-single-reviewer",
         action="store_true",
-        help="Apply Reviewer 1 CSV into provisional single-reviewer ground truth and dev manifest without bypassing held-out dual-review.",
+        help="Apply Reviewer 1 CSV into manifest and single-reviewer ground truth.",
+    )
+    parser.add_argument(
+        "--single-reviewer-methodology",
+        action="store_true",
+        help="With --apply-single-reviewer, explicitly record approved Batch 2 single-reviewer methodology across dev and held_out without fabricating Reviewer 2.",
+    )
+    parser.add_argument(
+        "--authorization-note",
+        type=str,
+        default=None,
+        help="Optional authorization/provenance note recorded with --single-reviewer-methodology.",
+    )
+    parser.add_argument(
+        "--cloud-processing-authorized",
+        action="store_true",
+        help="Explicit opt-in recording confirmed client permission for external Gemini processing on cataloged images.",
+    )
+    parser.add_argument(
+        "--permission-reference",
+        type=str,
+        default=None,
+        help="Written client permission reference recorded when --cloud-processing-authorized is set.",
     )
     parser.add_argument("--validate-annotations", action="store_true", help="Validate annotator CSV submissions against manifest.")
     parser.add_argument("--validate-duplicates", action="store_true", help="Validate exported near-duplicate adjudication CSV.")
@@ -2822,6 +2942,12 @@ def main(argv: list[str] | None = None) -> int:
         sr_rep = apply_single_reviewer_annotations(
             dataset_dir=args.output_dir,
             annotator1_csv=args.annotator1_csv,
+            review_methodology=(
+                "single_reviewer" if args.single_reviewer_methodology else "dual_reviewer"
+            ),
+            authorization_note=args.authorization_note,
+            cloud_processing_authorized=bool(args.cloud_processing_authorized),
+            permission_reference=args.permission_reference,
         )
         print(sr_rep.model_dump_json(indent=2))
         return 0

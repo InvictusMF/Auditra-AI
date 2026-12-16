@@ -56,6 +56,7 @@ ResultCategory = Literal[
 
 SplitName = Literal["dev", "held_out"]
 SplitSelector = Literal["dev", "held_out", "all"]
+ReviewMethodology = Literal["dual_reviewer", "single_reviewer"]
 
 OUTCOME_ORDER: tuple[ProposedOutcome, ...] = (
     ProposedOutcome.PASS,
@@ -445,7 +446,12 @@ class Batch2Annotation(BaseModel):
     annotation_source: str = Field(min_length=1)
     annotator_1: AnnotatorRecord | None = None
     annotator_2: AnnotatorRecord | None = None
-    agreement: Literal["agree", "disagree", "pending"] | None = None
+    agreement: Literal[
+        "agree",
+        "disagree",
+        "pending",
+        "not_applicable_single_reviewer",
+    ] | None = None
     reconciliation_decision: ProposedOutcome | None = None
     reconciliation_rationale: str | None = None
 
@@ -515,13 +521,15 @@ class Batch2ImageRecord(BaseModel):
                 self.annotation.supporting_evidence,
                 f"images['{self.image_id}'].annotation.supporting_evidence",
             )
-        _validate_held_out_annotation_fields(
-            entity_label=f"image '{self.image_id}'",
-            split=self.split,
-            annotation_status=self.annotation_status,
-            expected_outcome=self.expected_outcome,
-            annotation=self.annotation,
-        )
+        if self.split == "held_out" and self.annotation_status == "reconciled":
+            _validate_held_out_annotation_fields(
+                entity_label=f"image '{self.image_id}'",
+                split=self.split,
+                annotation_status=self.annotation_status,
+                expected_outcome=self.expected_outcome,
+                annotation=self.annotation,
+                review_methodology="dual_reviewer",
+            )
         return self
 
 
@@ -597,13 +605,15 @@ class Batch2EvaluationCase(BaseModel):
                 self.annotation.supporting_evidence,
                 f"test_cases['{self.case_id}'].annotation.supporting_evidence",
             )
-        _validate_held_out_annotation_fields(
-            entity_label=f"case '{self.case_id}'",
-            split=self.split,
-            annotation_status=self.annotation_status,
-            expected_outcome=self.expected_outcome,
-            annotation=self.annotation,
-        )
+        if self.split == "held_out" and self.annotation_status == "reconciled":
+            _validate_held_out_annotation_fields(
+                entity_label=f"case '{self.case_id}'",
+                split=self.split,
+                annotation_status=self.annotation_status,
+                expected_outcome=self.expected_outcome,
+                annotation=self.annotation,
+                review_methodology="dual_reviewer",
+            )
         return self
 
 
@@ -643,10 +653,46 @@ def _validate_held_out_annotation_fields(
     annotation_status: str,
     expected_outcome: ProposedOutcome | None,
     annotation: Batch2Annotation,
+    review_methodology: ReviewMethodology = "dual_reviewer",
 ) -> None:
     if split != "held_out":
         return
     if annotation_status in _PENDING_ANNOTATION_STATUSES:
+        return
+    if review_methodology == "single_reviewer" and annotation_status == "annotated_single":
+        if expected_outcome is None:
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} requires expected_outcome"
+            )
+        if (
+            annotation.annotator_1 is None
+            or not annotation.annotator_1.annotator_id
+            or not annotation.annotator_1.annotator_id.strip()
+            or annotation.annotator_1.label is None
+            or annotation.annotator_1.status != "submitted"
+        ):
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} requires submitted annotator_1 label and ID"
+            )
+        if annotation.annotator_1.label != expected_outcome:
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} annotator_1 label must match expected_outcome"
+            )
+        if annotation.annotator_2 is not None:
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} must not fabricate annotator_2"
+            )
+        if annotation.agreement not in {None, "pending", "not_applicable_single_reviewer"}:
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} cannot record dual-reviewer agreement '{annotation.agreement}'"
+            )
+        if annotation.reconciliation_decision is not None or (
+            annotation.reconciliation_rationale is not None
+            and annotation.reconciliation_rationale.strip()
+        ):
+            raise ValueError(
+                f"Single-reviewer held-out {entity_label} must not fabricate reconciliation metadata"
+            )
         return
     if annotation_status != "reconciled":
         raise ValueError(
@@ -709,6 +755,9 @@ class Batch2Manifest(BaseModel):
         "partially_annotated",
         "evaluation_ready",
     ] = "incomplete"
+    review_methodology: ReviewMethodology = "dual_reviewer"
+    designated_reviewer_id: str | None = None
+    single_reviewer_authorization_note: str | None = None
     target_image_count_min: int = Field(default=60, ge=1)
     target_image_count_max: int = Field(default=100, ge=1)
     present_image_count: int = Field(default=0, ge=0)
@@ -736,6 +785,14 @@ class Batch2Manifest(BaseModel):
         for img in self.images:
             if img.image_id in images_by_id:
                 raise ValueError(f"Duplicate image_id in manifest: {img.image_id}")
+            _validate_held_out_annotation_fields(
+                entity_label=f"image '{img.image_id}'",
+                split=img.split,
+                annotation_status=img.annotation_status,
+                expected_outcome=img.expected_outcome,
+                annotation=img.annotation,
+                review_methodology=self.review_methodology,
+            )
             images_by_id[img.image_id] = img
             if img.split == "dev":
                 dev_scenes.add(img.scene_id)
@@ -762,6 +819,14 @@ class Batch2Manifest(BaseModel):
         for case in self.test_cases:
             if case.case_id in seen_case_ids:
                 raise ValueError(f"Duplicate case_id in manifest: {case.case_id}")
+            _validate_held_out_annotation_fields(
+                entity_label=f"case '{case.case_id}'",
+                split=case.split,
+                annotation_status=case.annotation_status,
+                expected_outcome=case.expected_outcome,
+                annotation=case.annotation,
+                review_methodology=self.review_methodology,
+            )
             seen_case_ids.add(case.case_id)
             if case.split == "dev":
                 dev_scenes.add(case.scene_id)
@@ -933,6 +998,9 @@ class Batch2EvaluationReport(BaseModel):
     evaluation_timestamp: str
     dataset_version: str
     dataset_status: Literal["incomplete", "complete"]
+    review_methodology: ReviewMethodology = "dual_reviewer"
+    designated_reviewer_id: str | None = None
+    methodology_limitations: list[str] = Field(default_factory=list)
     split: SplitSelector
     model_name: str
     prompt_version: str
@@ -964,10 +1032,17 @@ def validate_batch2_dataset(
     split: SplitSelector,
     settings: Settings | None = None,
     require_live_ready: bool = False,
+    review_methodology: ReviewMethodology | None = None,
 ) -> list[str]:
     """Run preflight validation on split coverage, annotations, formats, and bounds."""
     resolved_settings = settings or get_settings()
     errors: list[str] = []
+    resolved_methodology: ReviewMethodology = review_methodology or manifest.review_methodology
+    if review_methodology is not None and review_methodology != manifest.review_methodology:
+        errors.append(
+            f"Requested review_methodology='{review_methodology}' conflicts with manifest "
+            f"review_methodology='{manifest.review_methodology}'."
+        )
     images_by_id = {img.image_id: img for img in manifest.images}
     refs_by_id = {ref.reference_image_id: ref for ref in manifest.reference_images}
     target_splits = _selected_splits(split)
@@ -981,13 +1056,34 @@ def validate_batch2_dataset(
             continue
 
         if split_name == "held_out":
-            pending_cases = [
-                c.case_id for c in split_cases if c.annotation_status != "reconciled"
-            ]
-            if pending_cases:
-                errors.append(
-                    f"Held-out cases pending independent dual-annotator reconciliation: {pending_cases}"
-                )
+            if resolved_methodology == "dual_reviewer":
+                pending_cases = [
+                    c.case_id for c in split_cases if c.annotation_status != "reconciled"
+                ]
+                if pending_cases:
+                    errors.append(
+                        f"Held-out cases pending independent dual-annotator reconciliation: {pending_cases}"
+                    )
+            else:
+                invalid_single_cases = [
+                    c.case_id
+                    for c in split_cases
+                    if c.annotation_status not in {"annotated_single", "reconciled"}
+                    or c.expected_outcome is None
+                    or c.annotation.annotator_1 is None
+                    or c.annotation.annotator_1.status != "submitted"
+                    or not (c.annotation.annotator_1.annotator_id or "").strip()
+                    or c.annotation.annotator_1.label != c.expected_outcome
+                    or (
+                        c.annotation_status == "annotated_single"
+                        and c.annotation.annotator_2 is not None
+                    )
+                ]
+                if invalid_single_cases:
+                    errors.append(
+                        "Held-out cases pending verified single-reviewer validation: "
+                        f"{invalid_single_cases}"
+                    )
 
         unannotated_cases = [
             c.case_id
@@ -1003,7 +1099,7 @@ def validate_batch2_dataset(
             missing_outcomes = [c.case_id for c in split_cases if c.expected_outcome is None]
             if missing_outcomes:
                 errors.append(
-                    f"Held-out cases missing reconciled expected_outcome: {missing_outcomes}"
+                    f"Held-out cases missing verified expected_outcome: {missing_outcomes}"
                 )
 
         referenced_img_ids = {
@@ -1514,12 +1610,14 @@ def run_batch2_evaluation(
     model_name: str | None = None,
     live: bool = False,
     allow_unreviewed_held_out: bool = False,
+    review_methodology: ReviewMethodology | None = None,
     run_id: str | None = None,
 ) -> Batch2EvaluationReport:
     """Execute Batch 2 dataset evaluation using VisionAnalysisService and isolated splits."""
     resolved_settings = settings or get_settings()
     resolved_manifest = manifest_path or (dataset_dir / "manifest.json")
     manifest = load_batch2_manifest(resolved_manifest)
+    resolved_methodology: ReviewMethodology = review_methodology or manifest.review_methodology
 
     if service is None and analyzer is None and not live:
         raise RuntimeError(
@@ -1533,12 +1631,14 @@ def run_batch2_evaluation(
         split=split,
         settings=resolved_settings,
         require_live_ready=live,
+        review_methodology=resolved_methodology,
     )
     if allow_unreviewed_held_out:
         validation_errors = [
             err
             for err in validation_errors
             if not err.startswith("Held-out cases pending independent dual-annotator")
+            and not err.startswith("Held-out cases pending verified single-reviewer")
         ]
     if validation_errors:
         raise ValueError("Dataset preflight failed: " + "; ".join(validation_errors))
@@ -1573,12 +1673,24 @@ def run_batch2_evaluation(
         ]
         splits_out[split_name] = _build_split_report(split_name, split_results)
 
+    limitations: list[str] = []
+    if resolved_methodology == "single_reviewer":
+        limitations.append(
+            "Single-reviewer Batch 2 methodology: ground-truth labels reflect one designated reviewer "
+            "(no independent second reviewer, inter-annotator agreement, Cohen's kappa, or adjudication)."
+        )
+        if manifest.single_reviewer_authorization_note:
+            limitations.append(manifest.single_reviewer_authorization_note)
+
     return Batch2EvaluationReport(
         run_id=run_id or f"b2_eval_{uuid4().hex[:12]}",
         evaluation_mode=evaluation_mode,
         evaluation_timestamp=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         dataset_version=manifest.dataset_version,
         dataset_status=_normalize_report_dataset_status(manifest.dataset_status),
+        review_methodology=resolved_methodology,
+        designated_reviewer_id=manifest.designated_reviewer_id,
+        methodology_limitations=limitations,
         split=split,
         model_name=effective_model,
         prompt_version=prompt_version,
@@ -1734,6 +1846,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --validate-intake, exit non-zero if any planned acquisitions remain uncollected.",
     )
+    parser.add_argument(
+        "--review-methodology",
+        choices=("dual_reviewer", "single_reviewer"),
+        default=None,
+        help="Explicit evaluation review methodology (defaults to manifest.review_methodology).",
+    )
     return parser
 
 
@@ -1798,6 +1916,7 @@ def _run_intake_cli(args: argparse.Namespace) -> int:
     report = validate_batch2_intake(
         dataset_dir=dataset_dir,
         manifest_path=manifest_path,
+        review_methodology=args.review_methodology,
     )
     report_path = write_intake_report(report, output_dir)
     print(format_intake_summary(report))
@@ -1855,6 +1974,7 @@ def main(
             prompt_version=args.prompt_version,
             model_name=args.model_name,
             live=bool(args.live),
+            review_methodology=args.review_methodology,
         )
     except (RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -1863,7 +1983,10 @@ def main(
     json_path, csv_path = write_batch2_reports(report, output_dir)
 
     print(f"Run ID: {report.run_id} ({report.evaluation_mode})")
-    print(f"Dataset: {report.dataset_version} ({report.dataset_status}), split={report.split}")
+    print(
+        f"Dataset: {report.dataset_version} ({report.dataset_status}), "
+        f"split={report.split}, review_methodology={report.review_methodology}"
+    )
     print(f"Model: {report.model_name}, prompt_version={report.prompt_version}")
 
     has_errors = False

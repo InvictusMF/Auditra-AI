@@ -1261,3 +1261,192 @@ def test_mixed_initial_and_supplemental_batches_roundtrip_and_partial_run_preser
     assert eval_rep.splits["held_out"].overall.total_cases == 1
     json_p, csv_p = write_batch2_reports(eval_rep, out_dir / "reports")
     assert json_p.is_file() and csv_p.is_file()
+
+
+def test_single_reviewer_methodology_enables_held_out_without_fabricating_r2_or_reconciliation(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+    from pydantic import ValidationError
+    from auditra.config import Settings
+    from auditra.vision.contracts import AnalysisJobInput, AnalysisJobResult, ProcessingStatus, ProposedFindingV2
+    from auditra.vision.evaluate import (
+        Batch2Manifest,
+        load_batch2_manifest,
+        run_batch2_evaluation,
+        validate_batch2_dataset,
+    )
+    from auditra.vision.intake import validate_batch2_intake
+    from auditra.vision.mahindra_intake import (
+        combine_annotator_csv_batches,
+        main as intake_main,
+        run_mahindra_intake,
+    )
+
+    zip_path = _build_synthetic_dealership_zip(tmp_path / "sample.zip")
+    out_dir = tmp_path / "single_rev_ds"
+    run_mahindra_intake(zip_path=zip_path, output_dir=out_dir)
+
+    raw_manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    cases = list(raw_manifest["test_cases"])
+    assert any(c["split"] == "held_out" for c in cases)
+
+    # Split into primary + supplemental-with-blank-annotator sheets cleanly without mutating originals
+    primary_csv = tmp_path / "raw_primary.csv"
+    supp_csv = tmp_path / "raw_supp.csv"
+    s1_path = out_dir / "private_only" / "blinded_annotator_1.csv"
+    with s1_path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        cols = list(reader.fieldnames or [])
+        s1_rows = list(reader)
+
+    primary_rows = []
+    supp_rows = []
+    for idx, row in enumerate(s1_rows):
+        row = dict(row)
+        row["expected_outcome"] = "fail" if idx % 2 else "pass"
+        row["supporting_evidence"] = f"Reviewer observed rule criteria #{idx} directly."
+        row["known_visual_limitations"] = "Single reviewer judgment."
+        if idx == 0:
+            row["annotator_id"] = ""
+            supp_rows.append(row)
+        else:
+            row["annotator_id"] = "reviewer_uchit"
+            primary_rows.append(row)
+
+    for target, rows in ((primary_csv, primary_rows), (supp_csv, supp_rows)):
+        with target.open("w", encoding="utf-8", newline="") as handle:
+            w = csv.DictWriter(handle, fieldnames=cols)
+            w.writeheader()
+            w.writerows(rows)
+
+    raw_supp_sha_before = hashlib.sha256(supp_csv.read_bytes()).hexdigest()
+    combined_csv = out_dir / "private_only" / "combined_uchit.csv"
+    combine_annotator_csv_batches(
+        primary_csv=primary_csv,
+        supplemental_csv=supp_csv,
+        output_csv=combined_csv,
+        manifest_path=out_dir / "manifest.json",
+        fallback_annotator_id="reviewer_uchit",
+    )
+    # Original raw supplemental CSV remains untouched byte-for-byte
+    assert hashlib.sha256(supp_csv.read_bytes()).hexdigest() == raw_supp_sha_before
+
+    # Dual-reviewer methodology remains strict if requested on dual-pending manifest
+    assert intake_main(
+        [
+            "--output-dir",
+            str(out_dir),
+            "--apply-single-reviewer",
+            "--single-reviewer-methodology",
+            "--annotator1-csv",
+            str(combined_csv),
+            "--authorization-note",
+            "Approved single-reviewer Batch 2 methodology for designated reviewer.",
+        ]
+    ) == 0
+
+    # Without explicit --cloud-processing-authorized, real/staged intake flags missing permission
+    intake_before_perm = validate_batch2_intake(dataset_dir=out_dir)
+    assert intake_before_perm.integrity_passed is False
+    assert len(intake_before_perm.missing_provenance_or_permission) == 3
+
+    # Apply again with explicit --cloud-processing-authorized and --permission-reference
+    assert intake_main(
+        [
+            "--output-dir",
+            str(out_dir),
+            "--apply-single-reviewer",
+            "--single-reviewer-methodology",
+            "--annotator1-csv",
+            str(combined_csv),
+            "--authorization-note",
+            "Approved single-reviewer Batch 2 methodology for designated reviewer.",
+            "--cloud-processing-authorized",
+            "--permission-reference",
+            "synthetic-client-gemini-permission-2026-12-16",
+        ]
+    ) == 0
+
+    loaded = load_batch2_manifest(out_dir / "manifest.json")
+    assert loaded.review_methodology == "single_reviewer"
+    assert loaded.designated_reviewer_id == "reviewer_uchit"
+    assert loaded.dataset_status == "complete"
+    for case in loaded.test_cases:
+        assert case.annotation_status == "annotated_single"
+        assert case.expected_outcome is not None
+        assert case.annotation.annotator_1 is not None
+        assert case.annotation.annotator_1.annotator_id == "reviewer_uchit"
+        assert case.annotation.annotator_2 is None
+        assert case.annotation.agreement == "not_applicable_single_reviewer"
+        assert case.annotation.reconciliation_decision is None
+        assert case.annotation.reconciliation_rationale is None
+
+    assert (out_dir / "single_reviewer_ground_truth.json").is_file()
+    assert (out_dir / "single_reviewer_ground_truth.csv").is_file()
+
+    intake_rep = validate_batch2_intake(dataset_dir=out_dir)
+    assert intake_rep.review_methodology == "single_reviewer"
+    assert intake_rep.integrity_passed is True
+    assert intake_rep.evaluation_ready_case_count == len(loaded.test_cases)
+    assert intake_rep.case_lifecycle_counts.reconciled == 0
+
+    # Passing review_methodology='dual_reviewer' rejects single-reviewer held_out honestly
+    dual_errs = validate_batch2_dataset(
+        loaded, dataset_dir=out_dir, split="held_out", settings=Settings(environment="test"), review_methodology="dual_reviewer"
+    )
+    assert any("conflicts" in err or "dual-annotator" in err for err in dual_errs)
+
+    assert (
+        validate_batch2_dataset(
+            loaded, dataset_dir=out_dir, split="all", settings=Settings(environment="test")
+        )
+        == []
+    )
+
+    case_outcomes = {c.case_id: c.expected_outcome for c in loaded.test_cases}
+
+    class _MockSingleEval:
+        def analyze_multirule(self, job: AnalysisJobInput, *, quality_warnings=()) -> AnalysisJobResult:
+            case_id = job.job_id.removeprefix("job_")
+            return AnalysisJobResult(
+                finding=ProposedFindingV2(
+                    finding_id=f"fnd_{job.job_id}",
+                    job_id=job.job_id,
+                    audit_id=job.audit_id,
+                    rule_id=job.rule_id,
+                    submission_id=job.submission_id,
+                    submission_version=job.submission_version,
+                    evidence_ids=[e.evidence_id for e in job.evidence_items],
+                    processing_status=ProcessingStatus.COMPLETED,
+                    proposed_outcome=case_outcomes[case_id],
+                    observation="Offline mocked single-reviewer evaluation prediction.",
+                    advisory_only=True,
+                ),
+                error_code=None,
+                retryable=False,
+            )
+
+    eval_rep = run_batch2_evaluation(
+        dataset_dir=out_dir,
+        split="all",
+        analyzer=_MockSingleEval(),
+        settings=Settings(environment="test"),
+    )
+    assert eval_rep.review_methodology == "single_reviewer"
+    assert eval_rep.designated_reviewer_id == "reviewer_uchit"
+    assert len(eval_rep.methodology_limitations) >= 1
+    assert eval_rep.splits["dev"].overall.total_cases == 2
+    assert eval_rep.splits["held_out"].overall.total_cases == 1
+
+    # Forbid fabricating annotator_2 or fake agreement on annotated_single held_out
+    raw_bad = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    ho_bad = next(c for c in raw_bad["test_cases"] if c["split"] == "held_out")
+    ho_bad["annotation"]["annotator_2"] = {
+        "annotator_id": "fake_r2",
+        "label": ho_bad["expected_outcome"],
+        "status": "submitted",
+        "notes": "fabricated",
+    }
+    with pytest.raises(ValidationError, match="must not fabricate annotator_2"):
+        Batch2Manifest.model_validate(raw_bad)
