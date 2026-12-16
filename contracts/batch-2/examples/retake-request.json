@@ -1,0 +1,13 @@
+{
+  "retake_id": "rtk_44a1b2c3d4e50001",
+  "audit_id": "aud_2026_12_voltra_s17_b2",
+  "rule_id": "rule_counter_unobstructed",
+  "submission_id": "sub_01ab23cd45ef",
+  "requested_by": "usr_auditor_01",
+  "requested_by_name": "Rohan Kulkarni",
+  "reason": "Remove stacked delivery cartons blocking the customer approach path and submit a clear photo.",
+  "retake_due_at": "2026-12-17T18:00:00Z",
+  "status": "open",
+  "resolved_submission_id": null,
+  "created_at": "2026-12-14T19:00:00Z"
+}

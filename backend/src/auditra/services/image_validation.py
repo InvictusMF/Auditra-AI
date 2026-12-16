@@ -84,8 +84,15 @@ def validate_image_bytes(
     declared_media_type: str | None,
     max_upload_bytes: int,
     max_image_pixels: int,
+    allowed_media_types: frozenset[AllowedMediaType] | None = None,
 ) -> ValidatedImage:
     """Validate actual image bytes, dimensions, and declared MIME compatibility."""
+    permitted_media_types = allowed_media_types or frozenset(_MEDIA_TYPE_TO_EXTENSION.keys())
+    permitted_formats = {
+        fmt for fmt, mt in _FORMAT_TO_MEDIA_TYPE.items() if mt in permitted_media_types
+    }
+    allowed_label = ", ".join(sorted(permitted_media_types))
+
     if not raw_bytes:
         raise ImageValidationError(400, "Uploaded image file is empty.")
 
@@ -98,11 +105,11 @@ def validate_image_bytes(
     normalized_declared = _normalize_declared_media_type(declared_media_type)
     if (
         normalized_declared is not None
-        and normalized_declared not in _MEDIA_TYPE_TO_EXTENSION
+        and normalized_declared not in permitted_media_types
     ):
         raise ImageValidationError(
             415,
-            "Unsupported image media type. Allowed types: image/jpeg, image/png, image/webp.",
+            f"Unsupported image media type. Allowed types: {allowed_label}.",
         )
 
     try:
@@ -112,10 +119,10 @@ def validate_image_bytes(
             with BytesIO(raw_bytes) as header_stream:
                 with Image.open(header_stream) as header_img:
                     detected_format = (header_img.format or "").upper()
-                    if detected_format not in _FORMAT_TO_MEDIA_TYPE:
+                    if detected_format not in permitted_formats:
                         raise ImageValidationError(
                             415,
-                            "Unsupported image format. Allowed formats: JPEG, PNG, WebP.",
+                            f"Unsupported image format. Allowed types: {allowed_label}.",
                         )
                     width, height = header_img.size
                     if width <= 0 or height <= 0 or (width * height) > max_image_pixels:

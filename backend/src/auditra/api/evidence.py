@@ -1,18 +1,19 @@
-"""Private evidence binary retrieval endpoint."""
+"""Private evidence binary retrieval endpoint supporting local and S3-compatible storage."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from auditra.api.dependencies import (
-    get_current_user_id,
+    AuthenticatedContext,
     get_db_session,
-    get_evidence_storage,
+    get_legacy_or_session_context,
+    get_storage_backend,
 )
+from auditra.api.errors import ApiError
 from auditra.services.authorization import authorize_evidence_read
-from auditra.services.storage import EvidenceStorage, StorageError
+from auditra.services.storage import StorageBackend, StorageError
 
 router = APIRouter(prefix="/api/v1/evidence", tags=["evidence"])
 
@@ -20,27 +21,32 @@ router = APIRouter(prefix="/api/v1/evidence", tags=["evidence"])
 @router.get("/{evidence_id}/file")
 def get_private_evidence_file(
     evidence_id: str,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedContext = Depends(get_legacy_or_session_context),
     session: Session = Depends(get_db_session),
-    storage: EvidenceStorage = Depends(get_evidence_storage),
-) -> FileResponse:
-    """Stream an original privately stored evidence image to an authorized caller."""
+    storage: StorageBackend = Depends(get_storage_backend),
+) -> Response:
+    """Stream an original privately stored evidence image (JPEG/PNG/legacy WebP) to an authorized caller."""
     evidence = authorize_evidence_read(
         session,
         evidence_id=evidence_id,
-        user_id=user_id,
+        user_id=auth.account.user_id,
+        user_role=None if auth.is_legacy_override else auth.account.role,
     )
 
     try:
-        file_path = storage.get_existing_file_path(evidence.storage_key)
+        data = storage.get_bytes(
+            evidence.storage_key,
+            expected_sha256=evidence.sha256_hex,
+        )
     except StorageError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Stored evidence file is unavailable.",
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Stored evidence file is unavailable.",
         ) from exc
 
-    return FileResponse(
-        path=file_path,
+    return Response(
+        content=data,
         media_type=evidence.media_type,
         headers={
             "Cache-Control": "private, no-store",

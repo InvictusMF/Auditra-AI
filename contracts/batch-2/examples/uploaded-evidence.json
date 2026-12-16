@@ -1,0 +1,22 @@
+{
+  "evidence_id": "ev_805f2a58a5814b14",
+  "audit_id": "aud_2026_12_voltra_s17_b2",
+  "rule_id": "rule_counter_unobstructed",
+  "uploaded_by": "usr_dealer_s17",
+  "media_type": "image/jpeg",
+  "byte_size": 690334,
+  "private_url": "/api/v1/evidence/ev_805f2a58a5814b14/file",
+  "sha256_hex": "b612a0089e3c266042649e6b0cf6e634264f254b397fe33054591e87f43cee96",
+  "processing_status": "pending",
+  "quality_warnings": [
+    {
+      "code": "too_dark",
+      "severity": "warning",
+      "guidance": "Retake the photograph with better lighting."
+    }
+  ],
+  "uploaded_at": "2026-12-14T18:05:12Z",
+  "submission_id": "sub_01ab23cd45ef",
+  "submission_version": 1,
+  "original_filename": "counter_front_view.jpg"
+}

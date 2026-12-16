@@ -1,0 +1,35 @@
+{
+  "finding_id": "fnd_88a1c2d3e4f50123",
+  "job_id": "job_99b2d3e4f5a60456",
+  "audit_id": "aud_2026_12_voltra_s17_b2",
+  "rule_id": "rule_counter_unobstructed",
+  "submission_id": "sub_01ab23cd45ef",
+  "submission_version": 1,
+  "evidence_ids": [
+    "ev_805f2a58a5814b14"
+  ],
+  "processing_status": "completed",
+  "proposed_outcome": "fail",
+  "observation": "Cardboard boxes block the customer approach path directly in front of the checkout counter.",
+  "bounding_regions": [
+    {
+      "evidence_id": "ev_805f2a58a5814b14",
+      "label": "Obstructing boxes",
+      "x_min": 0.18,
+      "y_min": 0.42,
+      "x_max": 0.64,
+      "y_max": 0.88
+    }
+  ],
+  "quality_warnings": [
+    {
+      "code": "too_dark",
+      "severity": "warning",
+      "guidance": "Retake the photograph with better lighting."
+    }
+  ],
+  "advisory_only": true,
+  "model_name": "gemini-3.5-flash-lite",
+  "prompt_version": "b2-v1.0",
+  "completed_at": "2026-12-14T18:10:04Z"
+}

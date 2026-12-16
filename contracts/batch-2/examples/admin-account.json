@@ -1,0 +1,16 @@
+{
+  "account": {
+    "user_id": "usr_dealer_s22",
+    "email": "dealer.s22@voltra.example",
+    "full_name": "Aarav Mehta",
+    "role": "DEALER",
+    "status": "pending_activation",
+    "outlet_id": "outlet_voltra_s22",
+    "outlet_name": "Voltra Electronics - Sector 22 Hub",
+    "created_at": "2026-12-14T10:00:00Z",
+    "updated_at": "2026-12-14T10:00:00Z",
+    "disabled_at": null
+  },
+  "activation_url": "https://auditra-ai-tawny.vercel.app/activate?token=<fictional-activation-token-placeholder>",
+  "expires_at": "2026-12-16T10:00:00Z"
+}

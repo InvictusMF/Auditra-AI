@@ -64,6 +64,14 @@ def test_pending_work_is_recovered_on_restart_and_terminal_work_is_not_reexecute
         )
         assert up.status_code == 201
         ev_id = up.json()["evidence_id"]
+        # Batch 2 RBAC restricts raw advisory AI finding retrieval to AUDITOR/ADMIN.
+        assert (
+            client_one.get(
+                f"/api/v1/audits/{CANONICAL_AUDIT_ID}/rules/{CANONICAL_RULE_ID}/finding"
+            ).status_code
+            == 403
+        )
+        app_one.dependency_overrides[get_current_user_id] = lambda: CANONICAL_AUDITOR_USER_ID
         pending_finding = client_one.get(
             f"/api/v1/audits/{CANONICAL_AUDIT_ID}/rules/{CANONICAL_RULE_ID}/finding"
         ).json()

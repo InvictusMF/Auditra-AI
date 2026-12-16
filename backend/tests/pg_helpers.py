@@ -86,7 +86,7 @@ def upgrade_test_database(test_url: str) -> None:
 
 
 def truncate_all_tables(engine: Engine) -> None:
-    """Clear all Batch 1 tables in the disposable test database."""
+    """Clear all Batch 1 and Batch 2 tables in the disposable test database."""
     parsed = make_url(str(engine.url))
     if not (parsed.database or "").endswith("_test"):
         raise RuntimeError("Refusing to truncate non-test database.")
@@ -95,8 +95,11 @@ def truncate_all_tables(engine: Engine) -> None:
         conn.execute(
             text(
                 "TRUNCATE TABLE "
-                "analysis_findings, evidence, audit_rules, audits, "
-                "checklist_rules, checklists, outlets, companies "
+                "audit_events, retake_requests, human_review_decisions, "
+                "analysis_findings, analysis_jobs, na_requests, "
+                "submission_evidence, submissions, evidence, audit_rules, audits, "
+                "checklist_rules, checklists, reference_images, outlets, companies, "
+                "activation_tokens, auth_sessions, login_rate_limits, accounts "
                 "RESTART IDENTITY CASCADE"
             )
         )
@@ -107,24 +110,34 @@ def make_test_settings(
     database_url: str,
     storage_dir: Path,
     environment: str = "test",
+    allow_dev_header_auth: bool = False,
+    trusted_origins: list[str] | None = None,
     max_upload_bytes: int = 10_485_760,
     max_image_pixels: int = 25_000_000,
     analysis_auto_dispatch: bool = False,
     analysis_worker_count: int = 2,
     analysis_poll_interval_seconds: float = 0.05,
     analysis_lease_seconds: int = 120,
+    login_rate_limit_max_attempts: int = 5,
 ) -> Settings:
     """Construct isolated Settings for API tests."""
     return Settings(
         environment=environment,  # type: ignore[arg-type]
         database_url=database_url,
         evidence_storage_dir=storage_dir,
+        allow_dev_header_auth=allow_dev_header_auth,
+        trusted_origins=(
+            trusted_origins
+            if trusted_origins is not None
+            else ["http://localhost:3000", "http://testserver"]
+        ),
         max_upload_bytes=max_upload_bytes,
         max_image_pixels=max_image_pixels,
         analysis_auto_dispatch=analysis_auto_dispatch,
         analysis_worker_count=analysis_worker_count,
         analysis_poll_interval_seconds=analysis_poll_interval_seconds,
         analysis_lease_seconds=analysis_lease_seconds,
+        login_rate_limit_max_attempts=login_rate_limit_max_attempts,
         gemini_api_key=None,
     )
 

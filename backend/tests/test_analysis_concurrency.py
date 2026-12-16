@@ -35,11 +35,20 @@ from tests.pg_helpers import make_image_bytes, make_test_settings
 
 
 def _wait_finding(client: TestClient) -> dict:
-    resp = client.get(
-        f"/api/v1/audits/{CANONICAL_AUDIT_ID}/rules/{CANONICAL_RULE_ID}/finding"
-    )
-    assert resp.status_code == 200
-    return resp.json()
+    # Batch 2 RBAC restricts raw advisory AI finding inspection to AUDITOR/ADMIN.
+    previous_override = client.app.dependency_overrides.get(get_current_user_id)
+    client.app.dependency_overrides[get_current_user_id] = lambda: CANONICAL_AUDITOR_USER_ID
+    try:
+        resp = client.get(
+            f"/api/v1/audits/{CANONICAL_AUDIT_ID}/rules/{CANONICAL_RULE_ID}/finding"
+        )
+        assert resp.status_code == 200
+        return resp.json()
+    finally:
+        if previous_override is not None:
+            client.app.dependency_overrides[get_current_user_id] = previous_override
+        else:
+            client.app.dependency_overrides.pop(get_current_user_id, None)
 
 
 def _wait_evidence_terminal(

@@ -1,4 +1,4 @@
-"""Server-side authorization and development-only identity resolution."""
+"""Server-side RBAC authorization and restricted development-only identity resolution."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ from fastapi import HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from auditra.api.errors import ApiError
 from auditra.config import Settings
-from auditra.models import Audit, AuditRule, Evidence
+from auditra.models import Account, Audit, AuditRule, Evidence
 
 DEVELOPMENT_USER_HEADER = "X-Auditra-User-Id"
 _LOCAL_CLIENT_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
@@ -16,13 +17,19 @@ _LOCAL_CLIENT_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 def resolve_development_identity(request: Request, settings: Settings) -> str:
     """Resolve caller identity from the development-only header.
 
-    Outside `environment == "development"`, this fails closed with HTTP 401 so
-    test and production environments cannot accept spoofed identity headers.
+    Fails closed unless `environment == "development"` AND `allow_dev_header_auth == True`
+    AND the request originates from a local client host without a session cookie.
     """
-    if settings.environment != "development":
+    if not settings.is_dev_header_auth_enabled():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication is not configured for this environment.",
+        )
+
+    if request.cookies.get("auditra_session"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Development identity headers cannot override an authenticated session.",
         )
 
     client_host = request.client.host if request.client else None
@@ -50,8 +57,8 @@ def resolve_development_identity(request: Request, settings: Settings) -> str:
     return user_id
 
 
-def authorize_audit_read(session: Session, *, audit_id: str, user_id: str) -> Audit:
-    """Load an audit and verify the caller is its assigned dealer or auditor."""
+def load_audit_with_relations(session: Session, *, audit_id: str) -> Audit:
+    """Load an audit and its core relational context or raise 404."""
     stmt = (
         select(Audit)
         .options(
@@ -64,19 +71,59 @@ def authorize_audit_read(session: Session, *, audit_id: str, user_id: str) -> Au
     )
     audit = session.execute(stmt).unique().scalar_one_or_none()
     if audit is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Audit not found.",
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            "NOT_FOUND",
+            "Audit not found.",
         )
+    return audit
+
+
+def authorize_audit_read(
+    session: Session,
+    *,
+    audit_id: str,
+    user_id: str,
+    user_role: str | None = None,
+) -> Audit:
+    """Verify caller (`ADMIN`, assigned `AUDITOR`, or assigned outlet `DEALER`) can read the audit."""
+    audit = load_audit_with_relations(session, audit_id=audit_id)
+
+    effective_role = user_role
+    if effective_role is None:
+        account = session.get(Account, user_id)
+        effective_role = account.role if account is not None else None
+
+    if effective_role == "ADMIN":
+        return audit
+
+    if effective_role == "AUDITOR":
+        if audit.assigned_auditor_user_id != user_id:
+            raise ApiError(
+                status.HTTP_403_FORBIDDEN,
+                "FORBIDDEN",
+                "Caller is not authorized to access this audit.",
+            )
+        return audit
+
+    if effective_role == "DEALER":
+        if audit.outlet.assigned_dealer_user_id != user_id:
+            raise ApiError(
+                status.HTTP_403_FORBIDDEN,
+                "FORBIDDEN",
+                "Caller is not authorized to access this audit.",
+            )
+        return audit
 
     allowed_users = {
         audit.outlet.assigned_dealer_user_id,
         audit.assigned_auditor_user_id,
     }
     if user_id not in allowed_users:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Caller is not authorized to access this audit.",
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Caller is not authorized to access this audit.",
         )
     return audit
 
@@ -87,13 +134,26 @@ def authorize_evidence_upload(
     audit_id: str,
     rule_id: str,
     user_id: str,
+    user_role: str | None = None,
 ) -> tuple[Audit, AuditRule]:
-    """Verify the audit-rule exists and the caller is the outlet's assigned dealer."""
-    audit = authorize_audit_read(session, audit_id=audit_id, user_id=user_id)
+    """Verify the audit-rule exists and the caller is the outlet's assigned DEALER."""
+    audit = authorize_audit_read(
+        session,
+        audit_id=audit_id,
+        user_id=user_id,
+        user_role=user_role,
+    )
+    if user_role is not None and user_role != "DEALER":
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Only the assigned outlet dealer may upload evidence.",
+        )
     if user_id != audit.outlet.assigned_dealer_user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the assigned outlet dealer may upload evidence.",
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Only the assigned outlet dealer may upload evidence.",
         )
 
     audit_rule = next(
@@ -101,9 +161,10 @@ def authorize_evidence_upload(
         None,
     )
     if audit_rule is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Audit rule not found.",
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            "NOT_FOUND",
+            "Audit rule not found.",
         )
     return audit, audit_rule
 
@@ -113,8 +174,9 @@ def authorize_evidence_read(
     *,
     evidence_id: str,
     user_id: str,
+    user_role: str | None = None,
 ) -> Evidence:
-    """Load evidence metadata and verify caller authorization on its audit."""
+    """Load evidence metadata and verify caller RBAC authorization on its audit."""
     stmt = (
         select(Evidence)
         .options(
@@ -126,19 +188,74 @@ def authorize_evidence_read(
     )
     evidence = session.execute(stmt).scalar_one_or_none()
     if evidence is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Evidence not found.",
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            "NOT_FOUND",
+            "Evidence not found.",
         )
 
     audit = evidence.audit_rule.audit
-    allowed_users = {
-        audit.outlet.assigned_dealer_user_id,
-        audit.assigned_auditor_user_id,
-    }
-    if user_id not in allowed_users:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Caller is not authorized to access this evidence.",
+    effective_role = user_role
+    if effective_role is None:
+        account = session.get(Account, user_id)
+        effective_role = account.role if account is not None else None
+
+    if effective_role == "ADMIN":
+        return evidence
+    if effective_role == "AUDITOR" and audit.assigned_auditor_user_id == user_id:
+        return evidence
+    if effective_role == "DEALER" and audit.outlet.assigned_dealer_user_id == user_id:
+        return evidence
+
+    if effective_role is None:
+        allowed_users = {
+            audit.outlet.assigned_dealer_user_id,
+            audit.assigned_auditor_user_id,
+        }
+        if user_id in allowed_users:
+            return evidence
+
+    raise ApiError(
+        status.HTTP_403_FORBIDDEN,
+        "FORBIDDEN",
+        "Caller is not authorized to access this evidence.",
+    )
+
+
+def authorize_finding_read(
+    session: Session,
+    *,
+    audit_id: str,
+    user_id: str,
+    user_role: str | None = None,
+) -> Audit:
+    """Verify only ADMIN or assigned AUDITOR can inspect unapproved AI findings."""
+    audit = authorize_audit_read(
+        session,
+        audit_id=audit_id,
+        user_id=user_id,
+        user_role=user_role,
+    )
+    effective_role = user_role
+    if effective_role is None:
+        account = session.get(Account, user_id)
+        effective_role = account.role if account is not None else None
+
+    if effective_role == "DEALER" or (
+        effective_role is None and user_id == audit.outlet.assigned_dealer_user_id
+    ):
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Dealers cannot access unapproved AI findings.",
         )
-    return evidence
+    if effective_role == "ADMIN":
+        return audit
+    if audit.assigned_auditor_user_id == user_id:
+        return audit
+
+    raise ApiError(
+        status.HTTP_403_FORBIDDEN,
+        "FORBIDDEN",
+        "Caller is not authorized to access findings for this audit.",
+    )

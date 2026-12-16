@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from auditra.api.dependencies import get_current_user_id
 from auditra.db import build_engine, build_session_factory, session_scope
 from auditra.main import create_app
-from auditra.models import Audit, AuditRule, Company, Outlet
+from auditra.models import Account, Audit, AuditRule, Company, Outlet
 from auditra.seed import (
     CANONICAL_AUDITOR_USER_ID,
     CANONICAL_AUDIT_ID,
@@ -25,10 +25,28 @@ from tests.pg_helpers import make_image_bytes, make_test_settings
 def test_development_header_works_in_development_and_blocks_unknown_identity(
     pg_test_url: str, seeded_pg, tmp_path
 ) -> None:
+    # Batch 2 fails closed unless AUDITRA_ALLOW_DEV_HEADER_AUTH=true is explicitly opted in.
+    dev_disabled = make_test_settings(
+        database_url=pg_test_url,
+        storage_dir=tmp_path / "dev_disabled_storage",
+        environment="development",
+        allow_dev_header_auth=False,
+    )
+    assert (
+        TestClient(create_app(dev_disabled))
+        .get(
+            f"/api/v1/audits/{CANONICAL_AUDIT_ID}",
+            headers={"X-Auditra-User-Id": CANONICAL_DEALER_USER_ID},
+        )
+        .status_code
+        == 401
+    )
+
     dev_settings = make_test_settings(
         database_url=pg_test_url,
         storage_dir=tmp_path / "dev_storage",
         environment="development",
+        allow_dev_header_auth=True,
     )
     app = create_app(dev_settings)
     client = TestClient(app)
@@ -84,6 +102,7 @@ def test_auditor_cannot_upload_evidence_and_role_header_is_ignored(
         database_url=pg_test_url,
         storage_dir=tmp_path / "role_storage",
         environment="development",
+        allow_dev_header_auth=True,
     )
     app = create_app(dev_settings)
     client = TestClient(app)
@@ -104,13 +123,33 @@ def test_cross_outlet_and_cross_audit_access_is_denied(seeded_pg) -> None:
     try:
         with session_scope(build_session_factory(engine)) as session:
             session.add(Company(company_id="comp_other", name="Other Retail"))
+            session.add(
+                Account(
+                    user_id="usr_dealer_other",
+                    email="other.dealer@other.example",
+                    full_name="Other Dealer",
+                    role="DEALER",
+                    status="active",
+                )
+            )
+            session.add(
+                Account(
+                    user_id="usr_auditor_other",
+                    email="other.auditor@other.example",
+                    full_name="Other Auditor",
+                    role="AUDITOR",
+                    status="active",
+                )
+            )
             session.flush()
             session.add(
                 Outlet(
                     outlet_id="outlet_other_01",
                     company_id="comp_other",
+                    code="OTH-01",
                     name="Other Outlet",
                     city="Pune",
+                    status="active",
                     assigned_dealer_user_id="usr_dealer_other",
                 )
             )

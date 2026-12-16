@@ -9,17 +9,40 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from auditra.api.admin_accounts import router as admin_accounts_router
+from auditra.api.admin_checklists import (
+    admin_checklists_router,
+    reference_images_router,
+)
+from auditra.api.admin_outlets import router as admin_outlets_router
 from auditra.api.audits import router as audits_router
+from auditra.api.auth import router as auth_router
+from auditra.api.errors import build_error_payload, register_exception_handlers
 from auditra.api.evidence import router as evidence_router
 from auditra.api.health import router as health_router
+from auditra.api.reviews import router as reviews_router
 from auditra.config import Settings, get_settings
 from auditra.db import build_engine, build_session_factory
 from auditra.services.analysis import AnalysisDispatcher, AnalyzerFactory
-from auditra.services.storage import EvidenceStorage
+from auditra.services.storage import (
+    LocalEvidenceStorage,
+    StorageBackend,
+    build_storage_backend,
+)
+from auditra.services.vision_boundary import (
+    QualityAssessorProtocol,
+    noop_quality_assessor,
+)
 from auditra.vision.contracts import VisionAnalyzer
 from auditra.vision.gemini import GeminiVisionAnalyzer
 
-_EVIDENCE_UPLOAD_PATH_RE = re.compile(r"^/api/v1/audits/[^/]+/rules/[^/]+/evidence$")
+_EVIDENCE_UPLOAD_PATH_RE = re.compile(
+    r"^/api/v1/(?:"
+    r"audits/[^/]+/rules/[^/]+/evidence"
+    r"|audits/[^/]+/evidence"
+    r"|admin/checklists/[^/]+/versions/[^/]+/rules/[^/]+/reference-image"
+    r")$"
+)
 _MULTIPART_OVERHEAD_BYTES = 64 * 1024
 
 
@@ -45,6 +68,8 @@ class UploadBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        limit_msg = f"Uploaded image exceeds the {self.max_upload_bytes} byte limit."
+
         for header_name, header_val in scope.get("headers", ()):
             if header_name.lower() == b"content-length":
                 try:
@@ -54,9 +79,10 @@ class UploadBodyLimitMiddleware:
                 if content_length is not None and content_length > self.max_body_bytes:
                     response = JSONResponse(
                         status_code=413,
-                        content={
-                            "detail": f"Uploaded image exceeds the {self.max_upload_bytes} byte limit."
-                        },
+                        content=build_error_payload(
+                            code="PAYLOAD_TOO_LARGE",
+                            message=limit_msg,
+                        ),
                     )
                     await response(scope, receive, send)
                     return
@@ -92,9 +118,10 @@ class UploadBodyLimitMiddleware:
                 raise
             response = JSONResponse(
                 status_code=413,
-                content={
-                    "detail": f"Uploaded image exceeds the {self.max_upload_bytes} byte limit."
-                },
+                content=build_error_payload(
+                    code="PAYLOAD_TOO_LARGE",
+                    message=limit_msg,
+                ),
             )
             await response(scope, receive, send)
             return
@@ -102,9 +129,10 @@ class UploadBodyLimitMiddleware:
         if payload_too_large and not response_started:
             response = JSONResponse(
                 status_code=413,
-                content={
-                    "detail": f"Uploaded image exceeds the {self.max_upload_bytes} byte limit."
-                },
+                content=build_error_payload(
+                    code="PAYLOAD_TOO_LARGE",
+                    message=limit_msg,
+                ),
             )
             await response(scope, receive, send)
 
@@ -128,6 +156,8 @@ def create_app(
     *,
     analyzer: VisionAnalyzer | None = None,
     analyzer_factory: AnalyzerFactory | None = None,
+    storage_backend: StorageBackend | None = None,
+    quality_assessor: QualityAssessorProtocol | None = None,
 ) -> FastAPI:
     """Construct and configure the Auditra AI FastAPI application."""
     resolved = settings or get_settings()
@@ -140,10 +170,19 @@ def create_app(
 
     engine = build_engine(resolved)
     session_factory = build_session_factory(engine)
-    storage = EvidenceStorage(resolved.resolve_evidence_storage_dir())
+    local_storage = LocalEvidenceStorage(resolved.resolve_evidence_storage_dir())
+    resolved_storage = (
+        storage_backend
+        if storage_backend is not None
+        else (
+            build_storage_backend(resolved)
+            if resolved.storage_backend == "s3"
+            else local_storage
+        )
+    )
     dispatcher = AnalysisDispatcher(
         session_factory=session_factory,
-        storage=storage,
+        storage=local_storage,
         analyzer_factory=resolved_factory,
         worker_count=resolved.analysis_worker_count,
         poll_interval_seconds=resolved.analysis_poll_interval_seconds,
@@ -161,21 +200,32 @@ def create_app(
     application.state.session_factory = session_factory
     application.state.analyzer_factory = resolved_factory
     application.state.analysis_dispatcher = dispatcher
+    application.state.storage_backend = resolved_storage
+    application.state.quality_assessor = quality_assessor or noop_quality_assessor
+
+    register_exception_handlers(application)
 
     application.add_middleware(
         UploadBodyLimitMiddleware,
         max_upload_bytes=resolved.max_upload_bytes,
     )
+    allow_creds = "*" not in resolved.cors_origins
     application.add_middleware(
         CORSMiddleware,
         allow_origins=resolved.cors_origins,
-        allow_credentials=False,
+        allow_credentials=allow_creds,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 
     application.include_router(health_router)
+    application.include_router(auth_router)
+    application.include_router(admin_accounts_router)
+    application.include_router(admin_outlets_router)
+    application.include_router(admin_checklists_router)
+    application.include_router(reference_images_router)
     application.include_router(audits_router)
+    application.include_router(reviews_router)
     application.include_router(evidence_router)
     return application
 
