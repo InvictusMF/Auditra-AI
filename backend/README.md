@@ -370,7 +370,15 @@ uv run python -m auditra.vision.mahindra_intake --zip-path <PATH_TO_PRIVATE_ZIP>
 # Write pseudonymized dev/held_out split and blinded annotator sheets outside all Git worktrees:
 uv run python -m auditra.vision.mahindra_intake --zip-path <PATH_TO_PRIVATE_ZIP> --xlsx-path <PATH_TO_XLSX> --output-dir <PRIVATE_OUT_DIR>
 
-# Reconcile completed independent annotator CSV sheets before any consented evaluation run:
+# Validate independent annotator submissions or near-duplicate adjudication CSVs:
+uv run python -m auditra.vision.mahindra_intake --validate-annotations --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1>
+uv run python -m auditra.vision.mahindra_intake --validate-duplicates --output-dir <PRIVATE_OUT_DIR> --duplicates-csv <DUP_CSV>
+
+# Record provisional dev single-reviewer ground truth (held_out remains blocked until Reviewer 2 reconciles):
+uv run python -m auditra.vision.mahindra_intake --apply-single-reviewer --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1>
+
+# Compute inter-annotator agreement (Cohen's Kappa) and reconcile completed dual reviews before consented live evaluation:
+uv run python -m auditra.vision.mahindra_intake --agreement-report --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1> --annotator2-csv <SHEET_2>
 uv run python -m auditra.vision.mahindra_intake --reconcile --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1> --annotator2-csv <SHEET_2>
 ```
 
