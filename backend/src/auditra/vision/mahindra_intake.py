@@ -25,7 +25,7 @@ from typing import Any, Literal, Sequence
 import xml.etree.ElementTree as ET
 import zipfile
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 from pydantic import BaseModel, Field
 
 from auditra.config import BACKEND_DIR, Settings, get_settings
@@ -2822,6 +2822,114 @@ def combine_annotator_csv_batches(
         distinct_annotator_ids=sorted(annotator_ids),
         blank_annotator_rows=blank_ann_count,
         fallback_annotator_applied_rows=fallback_applied,
+    )
+
+
+class RedactionVerificationReport(BaseModel):
+    """Summary of locally redacted evaluation copies preserving inspection criteria."""
+
+    source_dataset_dir: str
+    redacted_dataset_dir: str
+    images_processed: int
+    regions_masked_count: int
+    exif_headers_remaining: int
+    quality_degraded_image_ids: list[str] = Field(default_factory=list)
+    excessive_mask_image_ids: list[str] = Field(default_factory=list)
+    criteria_preserved: bool
+    manifest_path: str
+
+
+def prepare_redacted_evaluation_copies(
+    *,
+    dataset_dir: Path,
+    redacted_output_dir: Path,
+    region_masks_by_image_id: dict[str, list[tuple[float, float, float, float]]] | None = None,
+    max_mask_fraction_per_image: float = 0.25,
+) -> RedactionVerificationReport:
+    """Create locally redacted pixel-only evaluation copies preserving rule criteria."""
+    from auditra.vision.evaluate import Batch2Manifest
+
+    manifest_path = dataset_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest not found: {manifest_path}")
+
+    raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    masks = region_masks_by_image_id or {}
+    redacted_output_dir.mkdir(parents=True, exist_ok=True)
+
+    regions_masked = 0
+    exif_remaining = 0
+    quality_degraded: list[str] = []
+    excessive_mask: list[str] = []
+
+    for img_rec in raw_manifest.get("images", []):
+        img_id = str(img_rec["image_id"])
+        rel_path = str(img_rec["filename"])
+        src_path = (dataset_dir / rel_path).resolve()
+        if not src_path.is_relative_to(dataset_dir.resolve()) or not src_path.is_file():
+            raise ValueError(f"Missing or unsafe source image path for '{img_id}': {rel_path}")
+        dst_path = (redacted_output_dir / rel_path).resolve()
+        if not dst_path.is_relative_to(redacted_output_dir.resolve()):
+            raise ValueError(f"Unsafe target path for '{img_id}': {rel_path}")
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+
+        orig_bytes = src_path.read_bytes()
+        orig_warnings = {w.code for w in assess_image_quality(orig_bytes, img_rec.get("media_type") or "image/jpeg")}
+
+        with Image.open(src_path) as raw_im:
+            oriented = ImageOps.exif_transpose(raw_im).convert("RGB")
+            w, h = oriented.size
+            masked_area = 0.0
+            img_masks = masks.get(img_id, [])
+            if img_masks:
+                draw = ImageDraw.Draw(oriented)
+                for x0, y0, x1, y1 in img_masks:
+                    if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+                        raise ValueError(f"Invalid normalized mask box {(x0, y0, x1, y1)} for '{img_id}'")
+                    masked_area += (x1 - x0) * (y1 - y0)
+                    draw.rectangle(
+                        [int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h)],
+                        fill=(128, 128, 128),
+                    )
+                    regions_masked += 1
+            if masked_area > max_mask_fraction_per_image:
+                excessive_mask.append(img_id)
+
+            buf = io.BytesIO()
+            oriented.save(buf, format="JPEG", quality=92)
+            out_bytes = buf.getvalue()
+
+        with Image.open(io.BytesIO(out_bytes)) as check_im:
+            if check_im.getexif():
+                exif_remaining += 1
+        new_warnings = {w.code for w in assess_image_quality(out_bytes, "image/jpeg")}
+        if not new_warnings.issubset(orig_warnings):
+            quality_degraded.append(img_id)
+
+        dst_path.write_bytes(out_bytes)
+        img_rec["sha256_hex"] = hashlib.sha256(out_bytes).hexdigest()
+        img_rec["media_type"] = "image/jpeg"
+        img_rec["width"] = w
+        img_rec["height"] = h
+        if img_masks:
+            prov = str(img_rec.get("provenance") or "")
+            img_rec["provenance"] = f"{prov} [locally redacted copy]"
+
+    Batch2Manifest.model_validate(raw_manifest)
+    out_manifest = redacted_output_dir / "manifest.json"
+    _atomic_write_text(out_manifest, json.dumps(raw_manifest, indent=2) + "\n")
+
+    criteria_ok = exif_remaining == 0 and len(quality_degraded) == 0 and len(excessive_mask) == 0
+    return RedactionVerificationReport(
+        source_dataset_dir=str(dataset_dir.resolve()),
+        redacted_dataset_dir=str(redacted_output_dir.resolve()),
+        images_processed=len(raw_manifest.get("images", [])),
+        regions_masked_count=regions_masked,
+        exif_headers_remaining=exif_remaining,
+        quality_degraded_image_ids=quality_degraded,
+        excessive_mask_image_ids=excessive_mask,
+        criteria_preserved=criteria_ok,
+        manifest_path=str(out_manifest.resolve()),
     )
 
 

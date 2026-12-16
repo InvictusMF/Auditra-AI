@@ -1450,3 +1450,37 @@ def test_single_reviewer_methodology_enables_held_out_without_fabricating_r2_or_
     }
     with pytest.raises(ValidationError, match="must not fabricate annotator_2"):
         Batch2Manifest.model_validate(raw_bad)
+
+
+def test_prepare_redacted_evaluation_copies_strips_exif_and_verifies_criteria(
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+    from auditra.vision.mahindra_intake import prepare_redacted_evaluation_copies
+
+    zip_path = _build_synthetic_dealership_zip(tmp_path / "sample.zip")
+    out_dir = tmp_path / "src_ds"
+    run_mahindra_intake(zip_path=zip_path, output_dir=out_dir)
+
+    # Inject a sample EXIF Software tag into one source JPEG to verify stripping
+    raw_m = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    first_img = raw_m["images"][0]
+    first_path = out_dir / first_img["filename"]
+    with Image.open(first_path) as im:
+        exif = im.getexif()
+        exif[0x0131] = "Private Camera Tag"
+        im.save(first_path, format="JPEG", exif=exif.tobytes())
+
+    redacted_dir = tmp_path / "redacted_ds"
+    rep = prepare_redacted_evaluation_copies(
+        dataset_dir=out_dir,
+        redacted_output_dir=redacted_dir,
+        region_masks_by_image_id={first_img["image_id"]: [(0.02, 0.02, 0.12, 0.12)]},
+    )
+    assert rep.images_processed == len(raw_m["images"])
+    assert rep.regions_masked_count == 1
+    assert rep.exif_headers_remaining == 0
+    assert rep.criteria_preserved is True
+    assert (redacted_dir / "manifest.json").is_file()
+    with Image.open(redacted_dir / first_img["filename"]) as clean_im:
+        assert not clean_im.getexif()
