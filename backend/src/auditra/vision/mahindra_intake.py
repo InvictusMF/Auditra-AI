@@ -1201,6 +1201,106 @@ class SingleReviewerGroundTruthReport(BaseModel):
     provisional_csv_path: str
 
 
+_ALLOWED_NEAR_DUP_DECISIONS = frozenset(
+    {
+        "pending_human_visual_confirmation",
+        "unrelated_visually_similar",
+        "same_scene_related",
+        "reencoded_or_cropped_duplicate",
+        "corrected_evidence_pair",
+    }
+)
+_LEAKAGE_DECISIONS = frozenset(
+    {"same_scene_related", "reencoded_or_cropped_duplicate", "corrected_evidence_pair"}
+)
+
+
+class NearDuplicateAdjudicationReport(BaseModel):
+    """Validation and leakage summary for human side-by-side near-duplicate adjudication."""
+
+    csv_path: str
+    total_pairs: int
+    adjudicated_pairs: int
+    pending_pairs: int
+    decision_counts: dict[str, int] = Field(default_factory=dict)
+    confirmed_cross_split_leakage_pairs: list[str] = Field(default_factory=list)
+    unresolved_leakage_remaining: bool
+    missing_metadata_counts: dict[str, int] = Field(default_factory=dict)
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    is_valid: bool
+
+
+def validate_near_duplicate_adjudication(
+    *,
+    csv_path: Path,
+) -> NearDuplicateAdjudicationReport:
+    """Validate exported near-duplicate adjudication records without fabricating missing metadata."""
+    rows, fieldnames = _read_annotator_rows_strict(csv_path)
+    required_cols = {"pair_id", "image_id_a", "image_id_b", "adjudication_decision"}
+    errors: list[str] = []
+    warnings: list[str] = []
+    missing_cols = sorted(required_cols - set(fieldnames))
+    if missing_cols:
+        errors.append(f"CSV missing required columns: {missing_cols}")
+
+    seen_pairs: set[str] = set()
+    decision_counts: Counter[str] = Counter()
+    missing_meta: Counter[str] = Counter()
+    confirmed_cross_split: list[str] = []
+    pending_pairs = 0
+    adjudicated_pairs = 0
+
+    for idx, row in enumerate(rows, start=1):
+        pair_id = row.get("pair_id", "") or f"row_{idx}"
+        if pair_id in seen_pairs:
+            errors.append(f"Duplicate pair_id '{pair_id}'.")
+            continue
+        seen_pairs.add(pair_id)
+
+        decision = row.get("adjudication_decision", "").lower()
+        if decision not in _ALLOWED_NEAR_DUP_DECISIONS:
+            errors.append(
+                f"Pair '{pair_id}': invalid adjudication_decision '{row.get('adjudication_decision', '')}'."
+            )
+            continue
+
+        decision_counts[decision] += 1
+        cross_split = row.get("cross_split", "").lower() == "true"
+
+        if decision == "pending_human_visual_confirmation":
+            pending_pairs += 1
+        else:
+            adjudicated_pairs += 1
+            if not row.get("reviewer_id", ""):
+                missing_meta["reviewer_id"] += 1
+                warnings.append(f"Pair '{pair_id}': reviewer_id is blank.")
+            if not row.get("justification", ""):
+                missing_meta["justification"] += 1
+                warnings.append(f"Pair '{pair_id}': justification is blank.")
+
+        if cross_split and decision in _LEAKAGE_DECISIONS:
+            confirmed_cross_split.append(pair_id)
+            warnings.append(
+                f"Pair '{pair_id}': cross-split leakage confirmed under '{decision}'; split isolation remediation required."
+            )
+
+    unresolved_leakage = pending_pairs > 0 or len(confirmed_cross_split) > 0
+    return NearDuplicateAdjudicationReport(
+        csv_path=str(csv_path.resolve()),
+        total_pairs=len(rows),
+        adjudicated_pairs=adjudicated_pairs,
+        pending_pairs=pending_pairs,
+        decision_counts=dict(sorted(decision_counts.items())),
+        confirmed_cross_split_leakage_pairs=confirmed_cross_split,
+        unresolved_leakage_remaining=unresolved_leakage,
+        missing_metadata_counts=dict(sorted(missing_meta.items())),
+        errors=errors,
+        warnings=warnings,
+        is_valid=len(errors) == 0,
+    )
+
+
 class AnnotationAgreementReport(BaseModel):
     """Inter-reviewer agreement analysis prior to human reconciliation."""
 
@@ -1984,6 +2084,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Apply Reviewer 1 CSV into provisional single-reviewer ground truth and dev manifest without bypassing held-out dual-review.",
     )
     parser.add_argument("--validate-annotations", action="store_true", help="Validate annotator CSV submissions against manifest.")
+    parser.add_argument("--validate-duplicates", action="store_true", help="Validate exported near-duplicate adjudication CSV.")
+    parser.add_argument("--duplicates-csv", type=Path, default=None)
     parser.add_argument("--agreement-report", action="store_true", help="Compute inter-reviewer agreement metrics.")
     parser.add_argument("--annotator1-csv", type=Path, default=None)
     parser.add_argument("--annotator2-csv", type=Path, default=None)
@@ -2004,6 +2106,13 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--validate-annotations requires --annotator1-csv and/or --annotator2-csv.")
         print(json.dumps(reports if len(reports) > 1 else reports[0], indent=2))
         return 0 if all(r["is_valid"] for r in reports) else 1
+
+    if args.validate_duplicates:
+        if args.duplicates_csv is None:
+            parser.error("--validate-duplicates requires --duplicates-csv.")
+        drep = validate_near_duplicate_adjudication(csv_path=args.duplicates_csv)
+        print(drep.model_dump_json(indent=2))
+        return 0 if drep.is_valid else 1
 
     if args.agreement_report:
         if args.annotator1_csv is None or args.annotator2_csv is None:

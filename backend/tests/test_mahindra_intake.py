@@ -571,3 +571,54 @@ def test_single_reviewer_provisional_ground_truth_preserves_held_out_safeguard_a
     )
     assert rec.reconciled_count == 3
     assert rec.ready_for_held_out_eval_count == 1
+
+
+def test_near_duplicate_adjudication_validator_tracks_leakage_and_blank_metadata(
+    tmp_path: Path,
+) -> None:
+    from auditra.vision.mahindra_intake import validate_near_duplicate_adjudication
+
+    clean_csv = tmp_path / "near_dup_clean.csv"
+    clean_rows = [
+        {
+            "pair_id": "dup_pair_01",
+            "image_id_a": "mh_img_0021",
+            "image_id_b": "mh_img_0134",
+            "cross_split": "True",
+            "adjudication_decision": "unrelated_visually_similar",
+            "reviewer_id": "",
+            "justification": "",
+        }
+    ]
+    with clean_csv.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.DictWriter(handle, fieldnames=list(clean_rows[0].keys()))
+        w.writeheader()
+        w.writerows(clean_rows)
+
+    rep_clean = validate_near_duplicate_adjudication(csv_path=clean_csv)
+    assert rep_clean.is_valid is True
+    assert rep_clean.adjudicated_pairs == 1
+    assert rep_clean.unresolved_leakage_remaining is False
+    assert rep_clean.missing_metadata_counts == {"justification": 1, "reviewer_id": 1}
+
+    leak_csv = tmp_path / "near_dup_leak.csv"
+    leak_rows = [
+        {
+            "pair_id": "dup_pair_04",
+            "image_id_a": "mh_img_0069",
+            "image_id_b": "mh_img_0091",
+            "cross_split": "True",
+            "adjudication_decision": "same_scene_related",
+            "reviewer_id": "rev_1",
+            "justification": "Same corner pillar visible.",
+        }
+    ]
+    with leak_csv.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.DictWriter(handle, fieldnames=list(leak_rows[0].keys()))
+        w.writeheader()
+        w.writerows(leak_rows)
+
+    rep_leak = validate_near_duplicate_adjudication(csv_path=leak_csv)
+    assert rep_leak.is_valid is True
+    assert rep_leak.unresolved_leakage_remaining is True
+    assert rep_leak.confirmed_cross_split_leakage_pairs == ["dup_pair_04"]
