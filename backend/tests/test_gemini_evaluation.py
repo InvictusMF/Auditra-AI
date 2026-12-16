@@ -1353,3 +1353,201 @@ def test_batch2_token_usage_telemetry_end_to_end_json_and_csv(tmp_path: Path) ->
     assert csv_rows["c_missing"]["input_tokens"] == ""
     assert csv_rows["c_ho"]["usage_available"] == "False"
     assert csv_rows["c_ho"]["total_tokens"] == ""
+
+
+def test_evaluate_reports_zero_and_supplied_cost_telemetry_in_json_and_csv(tmp_path) -> None:
+    from auditra.vision.gemini import GeminiVisionAnalyzer
+
+    dataset_dir = tmp_path / "dataset_cost"
+    reports_dir = tmp_path / "reports_cost"
+    _create_jpeg(dataset_dir / "dev/s1/zero.jpg")
+    _create_jpeg(dataset_dir / "dev/s1/paid.jpg")
+    _create_jpeg(dataset_dir / "held_out/s2/zero_only.jpg")
+
+    manifest = {
+        "dataset_version": "b2-cost-telemetry-v1",
+        "dataset_status": "incomplete",
+        "present_image_count": 3,
+        "images": [
+            {
+                "image_id": "img_d_zero",
+                "filename": "dev/s1/zero.jpg",
+                "scene_id": "s_dev_cost",
+                "outlet_id": "o_dev_cost",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "dev",
+                "provenance": "Synthetic cost test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "image_id": "img_d_paid",
+                "filename": "dev/s1/paid.jpg",
+                "scene_id": "s_dev_cost",
+                "outlet_id": "o_dev_cost",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "fail",
+                "split": "dev",
+                "provenance": "Synthetic cost test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("fail"),
+            },
+            {
+                "image_id": "img_ho_zero_only",
+                "filename": "held_out/s2/zero_only.jpg",
+                "scene_id": "s_ho_cost",
+                "outlet_id": "o_ho_cost",
+                "rule_id": "rule_counter_unobstructed",
+                "expected_outcome": "pass",
+                "split": "held_out",
+                "provenance": "Synthetic cost test JPEG.",
+                "license": "internal-test",
+                "image_type": "synthetic",
+                "annotation_status": "reconciled",
+                "annotation": _b2_annotation("pass", held_out_reconciled=True),
+            },
+        ],
+        "test_cases": [
+            {
+                "case_id": "c_zero",
+                "split": "dev",
+                "scene_id": "s_dev_cost",
+                "outlet_id": "o_dev_cost",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter",
+                "evidence_image_ids": ["img_d_zero"],
+                "expected_outcome": "pass",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("pass"),
+            },
+            {
+                "case_id": "c_paid",
+                "split": "dev",
+                "scene_id": "s_dev_cost",
+                "outlet_id": "o_dev_cost",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter",
+                "evidence_image_ids": ["img_d_paid"],
+                "expected_outcome": "fail",
+                "annotation_status": "annotated_single",
+                "annotation": _b2_annotation("fail"),
+            },
+            {
+                "case_id": "c_ho_zero_only",
+                "split": "held_out",
+                "scene_id": "s_ho_cost",
+                "outlet_id": "o_ho_cost",
+                "rule_id": "rule_counter_unobstructed",
+                "rule_category": "store_operations",
+                "rule_criterion": "Counter clear",
+                "required_view": "Counter",
+                "evidence_image_ids": ["img_ho_zero_only"],
+                "expected_outcome": "pass",
+                "annotation_status": "reconciled",
+                "annotation": _b2_annotation("pass", held_out_reconciled=True),
+            },
+        ],
+    }
+    (dataset_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    sdk_responses = [
+        SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "pass",
+                    "observation": "Clear.",
+                    "evidence_ids": ["img_d_zero"],
+                    "bounding_regions": [],
+                }
+            ),
+            usage=SimpleNamespace(
+                total_input_tokens=100,
+                total_output_tokens=20,
+                total_tokens=120,
+                cost_usd=0.0,
+            ),
+        ),
+        SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "observation": "Box blocking.",
+                    "evidence_ids": ["img_d_paid"],
+                    "bounding_regions": [],
+                }
+            ),
+            usage=SimpleNamespace(
+                total_input_tokens=200,
+                total_output_tokens=25,
+                total_tokens=225,
+                cost_usd=0.00125,
+            ),
+        ),
+        SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "pass",
+                    "observation": "Clear held-out counter.",
+                    "evidence_ids": ["img_ho_zero_only"],
+                    "bounding_regions": [],
+                }
+            ),
+            usage=SimpleNamespace(
+                total_input_tokens=90,
+                total_output_tokens=10,
+                total_tokens=100,
+                cost_usd=0.0,
+            ),
+        ),
+    ]
+
+    fake_client = SimpleNamespace(
+        interactions=SimpleNamespace(create=lambda **_kw: sdk_responses.pop(0))
+    )
+    analyzer = GeminiVisionAnalyzer(
+        settings=Settings(environment="test", gemini_api_key="dummy-key", gemini_model="gemini-4-hydrogen"),
+        client=fake_client,
+    )
+    service = VisionAnalysisService(
+        settings=Settings(environment="test", gemini_api_key="dummy-key"),
+        analyzer=analyzer,
+    )
+
+    exit_code = evaluate_main(
+        ["--dataset-dir", str(dataset_dir), "--split", "all", "--output-dir", str(reports_dir)],
+        service=service,
+    )
+    assert exit_code == 0
+
+    report = Batch2EvaluationReport.model_validate_json(
+        (reports_dir / "evaluation_results.json").read_text(encoding="utf-8")
+    )
+    dev_summary = report.splits["dev"].overall
+    assert dev_summary.token_usage.total_tokens == 345
+    assert dev_summary.cost_telemetry.status == "available"
+    assert dev_summary.cost_telemetry.estimated_cost_usd == pytest.approx(0.00125)
+
+    ho_summary = report.splits["held_out"].overall
+    assert ho_summary.cost_telemetry.status == "available"
+    assert ho_summary.cost_telemetry.estimated_cost_usd == pytest.approx(0.0)
+
+    with (reports_dir / "evaluation_results.csv").open("r", encoding="utf-8", newline="") as handle:
+        csv_rows = {row["case_id"]: row for row in csv.DictReader(handle)}
+
+    assert csv_rows["c_zero"]["estimated_cost_usd"] == "0.0"
+    assert csv_rows["c_paid"]["estimated_cost_usd"] == "0.00125"
+    assert csv_rows["c_ho_zero_only"]["estimated_cost_usd"] == "0.0"
+    assert csv_rows["c_zero"]["total_tokens"] == "120"
+    assert csv_rows["c_paid"]["total_tokens"] == "225"

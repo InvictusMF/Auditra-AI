@@ -1547,3 +1547,45 @@ def test_multirule_extracts_complete_partial_absent_and_invalid_sdk_usage() -> N
         total_token_count=290,
         cost_usd=None,
     )
+
+
+def test_multirule_suppresses_missing_sign_label_and_retains_visible_defect_in_mixed_scene() -> None:
+    fake_client = _FakeClient(
+        lambda _kw: SimpleNamespace(
+            status="completed",
+            output_text=json.dumps(
+                {
+                    "proposed_outcome": "fail",
+                    "observation": "Promotional banner is absent while loose cables clutter the counter.",
+                    "evidence_ids": ["ev-b2-1"],
+                    "bounding_regions": [
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": "Missing sign",
+                            "x_min": 0.15,
+                            "y_min": 0.12,
+                            "x_max": 0.55,
+                            "y_max": 0.48,
+                        },
+                        {
+                            "evidence_id": "ev-b2-1",
+                            "label": "cluttered_cables",
+                            "x_min": 0.4,
+                            "y_min": 0.55,
+                            "x_max": 0.85,
+                            "y_max": 0.9,
+                            "object_present": True,
+                            "visibility": "visible",
+                        },
+                    ],
+                }
+            ),
+        )
+    )
+    result = GeminiVisionAnalyzer(
+        settings=_make_settings(), client=fake_client
+    ).analyze_multirule(_make_b2_job(rule_id="rule_promo_signage_visible"))
+
+    assert result.finding.processing_status == ProcessingStatus.COMPLETED
+    assert result.finding.proposed_outcome == ProposedOutcome.FAIL
+    assert [region.label for region in result.finding.bounding_regions] == ["cluttered_cables"]
