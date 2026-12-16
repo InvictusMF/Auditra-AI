@@ -361,6 +361,19 @@ uv run python -m auditra.vision.evaluate --photos-dir evaluation\batch2_pilot --
 - Supported CLI flags in `auditra.vision.evaluate`: `--dataset-dir`, `--photos-dir`, `--split {dev,held_out,all}`, `--manifest`, `--output-dir`, `--prompt-version`, `--model-name`, `--live`, and `--confirm-held-out`.
 - Generated reports (`evaluation_results.json` and `evaluation_results.csv` in `--output-dir` or `<dataset_dir>\reports\`) report `dev` and `held_out` metrics separately without blending splits, exclude provider/processing errors from accuracy, and include 4-outcome confusion matrices, binary FP/FN definitions, latency (`avg_latency_ms`, `median_latency_ms`), and optional SDK token/cost telemetry.
 
+6. **Private dataset archive intake & blinded dual-annotator reconciliation (external to Git):**
+
+```powershell
+# Validate private ZIP/CSV + optional requirements XLSX without writing files:
+uv run python -m auditra.vision.mahindra_intake --zip-path <PATH_TO_PRIVATE_ZIP> --xlsx-path <PATH_TO_XLSX> --output-dir <PRIVATE_OUT_DIR> --dry-run
+
+# Write pseudonymized dev/held_out split and blinded annotator sheets outside all Git worktrees:
+uv run python -m auditra.vision.mahindra_intake --zip-path <PATH_TO_PRIVATE_ZIP> --xlsx-path <PATH_TO_XLSX> --output-dir <PRIVATE_OUT_DIR>
+
+# Reconcile completed independent annotator CSV sheets before any consented evaluation run:
+uv run python -m auditra.vision.mahindra_intake --reconcile --output-dir <PRIVATE_OUT_DIR> --annotator1-csv <SHEET_1> --annotator2-csv <SHEET_2>
+```
+
 ### Python Invocation Example
 
 ```python
