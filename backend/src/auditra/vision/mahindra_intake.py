@@ -1345,9 +1345,10 @@ def validate_annotator_submission(
     dataset_dir: Path,
     csv_path: Path,
     require_complete: bool = True,
+    manifest_path: Path | None = None,
 ) -> AnnotationValidationReport:
     """Validate an independent reviewer CSV against manifest cases before reconciliation."""
-    manifest_path = dataset_dir / "manifest.json"
+    manifest_path = manifest_path or (dataset_dir / "manifest.json")
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1487,9 +1488,10 @@ def compute_inter_annotator_agreement(
     dataset_dir: Path,
     annotator1_csv: Path,
     annotator2_csv: Path,
+    manifest_path: Path | None = None,
 ) -> AnnotationAgreementReport:
     """Compute exact agreement, 4-class confusion matrix, and Cohen's kappa before reconciliation."""
-    manifest_path = dataset_dir / "manifest.json"
+    manifest_path = manifest_path or (dataset_dir / "manifest.json")
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1578,9 +1580,10 @@ def reconcile_blinded_annotations(
     annotator1_csv: Path,
     annotator2_csv: Path,
     annotator3_decisions_csv: Path | None = None,
+    manifest_path: Path | None = None,
 ) -> ReconciliationReport:
     """Import genuine blinded dual-annotator sheets, reject single/impersonated labels, and update manifest."""
-    manifest_path = dataset_dir / "manifest.json"
+    manifest_path = manifest_path or (dataset_dir / "manifest.json")
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1860,9 +1863,10 @@ def apply_single_reviewer_annotations(
     *,
     dataset_dir: Path,
     annotator1_csv: Path,
+    manifest_path: Path | None = None,
 ) -> SingleReviewerGroundTruthReport:
     """Record genuine Reviewer 1 judgments into provisional artifacts and manifest.json without bypassing held-out dual-review."""
-    manifest_path = dataset_dir / "manifest.json"
+    manifest_path = manifest_path or (dataset_dir / "manifest.json")
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
 
@@ -1870,6 +1874,7 @@ def apply_single_reviewer_annotations(
         dataset_dir=dataset_dir,
         csv_path=annotator1_csv,
         require_complete=True,
+        manifest_path=manifest_path,
     )
     if not validation.is_valid:
         raise ValueError(

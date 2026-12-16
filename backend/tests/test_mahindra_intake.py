@@ -622,3 +622,58 @@ def test_near_duplicate_adjudication_validator_tracks_leakage_and_blank_metadata
     assert rep_leak.is_valid is True
     assert rep_leak.unresolved_leakage_remaining is True
     assert rep_leak.confirmed_cross_split_leakage_pairs == ["dup_pair_04"]
+
+
+def test_supplemental_manifest_path_override_preserves_primary_manifest(
+    tmp_path: Path,
+) -> None:
+    from auditra.vision.mahindra_intake import (
+        apply_single_reviewer_annotations,
+        validate_annotator_submission,
+    )
+
+    src_zip = _build_synthetic_dealership_zip(tmp_path / "sample.zip")
+    out_dir = tmp_path / "base_and_supp"
+    run_mahindra_intake(zip_path=src_zip, output_dir=out_dir, dry_run=False)
+
+    # Create a separate supplemental manifest with 1 additional rule case without mutating manifest.json
+    base_raw = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    supp_manifest_path = out_dir / "supplemental_manifest.json"
+    supp_case = {
+        **base_raw["test_cases"][0],
+        "case_id": "supp_case_1",
+        "rule_id": "rule_counter_unobstructed",
+    }
+    supp_payload = {**base_raw, "test_cases": [supp_case]}
+    supp_manifest_path.write_text(json.dumps(supp_payload, indent=2), encoding="utf-8")
+
+    supp_csv = out_dir / "private_only" / "supp_r1.csv"
+    with supp_csv.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.DictWriter(
+            handle,
+            fieldnames=["case_id", "split", "recommended_rule_id", "annotator_id", "expected_outcome", "supporting_evidence", "known_visual_limitations"],
+        )
+        w.writeheader()
+        w.writerow(
+            {
+                "case_id": "supp_case_1",
+                "split": supp_case["split"],
+                "recommended_rule_id": "rule_counter_unobstructed",
+                "annotator_id": "reviewer_one",
+                "expected_outcome": "insufficient_evidence",
+                "supporting_evidence": "Counter not visible in framing.",
+                "known_visual_limitations": "Framing shows signage only.",
+            }
+        )
+
+    v = validate_annotator_submission(
+        dataset_dir=out_dir, csv_path=supp_csv, manifest_path=supp_manifest_path
+    )
+    assert v.is_valid is True
+    assert v.total_manifest_cases == 1
+
+    sr = apply_single_reviewer_annotations(
+        dataset_dir=out_dir, annotator1_csv=supp_csv, manifest_path=supp_manifest_path
+    )
+    assert sr.total_cases == 1
+    assert len(json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))["test_cases"]) == 3
