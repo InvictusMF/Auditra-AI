@@ -195,6 +195,7 @@ export interface CapturePlanDto {
   lifecycle_version: "v2" | "v3";
   revision: number;
   consent_status: ConsentStatus;
+  upload_mode: UploadMode;
   rules: CapturePlanRuleDto[];
 }
 
@@ -446,9 +447,12 @@ export interface AnalyticsRankingRowDto {
   outlet_name: string;
   region: string | null;
   audit_id: string;
+  approved_at?: string | null;
   original_score: string | null;
   current_score: string | null;
+  regional_average_original_score?: string | null;
   regional_average_current_score: string | null;
+  ranking_basis?: string | null;
 }
 
 export interface AnalyticsRankingsDto {
@@ -858,6 +862,7 @@ export function parseCapturePlan(raw: unknown): CapturePlanDto | null {
     lifecycle_version: raw.lifecycle_version === "v3" ? "v3" : "v2",
     revision,
     consent_status: raw.consent_status,
+    upload_mode: raw.upload_mode === "direct_put" ? "direct_put" : "local_multipart",
     rules,
   };
 }
@@ -1693,11 +1698,16 @@ export function parseAnalyticsRankings(
       outlet_name: outletName,
       region: asOptionalString(item.region),
       audit_id: auditId,
+      approved_at: asOptionalString(item.approved_at),
       original_score: asScoreDisplay(item.original_score),
       current_score: asScoreDisplay(item.current_score),
+      regional_average_original_score: asScoreDisplay(
+        item.regional_average_original_score,
+      ),
       regional_average_current_score: asScoreDisplay(
         item.regional_average_current_score,
       ),
+      ranking_basis: asOptionalString(item.ranking_basis),
     });
   }
   const regionalAverages: Record<string, string | null> = {};

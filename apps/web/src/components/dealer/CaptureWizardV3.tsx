@@ -217,9 +217,13 @@ export function CaptureWizardV3({
         readyCount += 1;
         continue;
       }
-      const missingSlots = r.view_slots.filter(
-        (sl) => sl.required_count >= 1 && sl.linked_evidence_ids.length === 0,
-      );
+      const missingSlots = r.view_slots.filter((sl) => {
+        if (sl.required_count < 1) {
+          return false;
+        }
+        const distinctCount = new Set(sl.linked_evidence_ids).size;
+        return distinctCount < sl.required_count;
+      });
       if (evs.length > 0 && missingSlots.length === 0) {
         readyCount += 1;
       } else if (evs.length === 0) {
@@ -328,7 +332,7 @@ export function CaptureWizardV3({
         ruleId: params.ruleId,
         slotId: params.slotId,
         phase: "hashing",
-        progressPct: 15,
+        progressPct: null,
         message: `Computing SHA-256 for ${params.file.name}...`,
       });
       const sha256Hex = await sha256HexFromBlob(params.file);
@@ -343,16 +347,17 @@ export function CaptureWizardV3({
         ruleId: params.ruleId,
         slotId: params.slotId,
         phase: "intent",
-        progressPct: 35,
+        progressPct: null,
         message: "Reserving upload intent inside current batch...",
       });
+      const preferredMode = capturePlan?.upload_mode ?? "local_multipart";
       const intentRes = await createUploadIntent({
         auditId: audit.audit_id,
         batchId: batch.batch_id,
         batchRevision: batch.revision,
         ruleId: params.ruleId,
         viewSlotId: params.slotId,
-        uploadMode: "local_multipart",
+        uploadMode: preferredMode,
         declaredMediaType: check.mediaType,
         declaredByteSize: params.file.size,
         declaredSha256Hex: sha256Hex,
@@ -378,7 +383,7 @@ export function CaptureWizardV3({
           ruleId: params.ruleId,
           slotId: params.slotId,
           phase: "transferring",
-          progressPct: 60,
+          progressPct: null,
           message: "Uploading directly to private object storage...",
         });
         const putRes = await uploadToSignedPutUrl({
@@ -398,7 +403,7 @@ export function CaptureWizardV3({
         ruleId: params.ruleId,
         slotId: params.slotId,
         phase: "finalizing",
-        progressPct: 85,
+        progressPct: null,
         message: "Validating image and committing server receipt...",
       });
       const finRes = await finalizeUploadIntent({
@@ -798,16 +803,18 @@ export function CaptureWizardV3({
                 {isEditable && (
                   <div className="space-y-3">
                     {uploadActivity?.ruleId === currentRule.rule_id && (
-                      <div role="status" className="space-y-1.5 rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
+                      <div role="status" aria-live="polite" className="space-y-1.5 rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
                         <p className="font-medium">{uploadActivity.message}</p>
-                        {uploadActivity.progressPct !== null && (
-                          <div className="h-2 w-full overflow-hidden rounded-full bg-blue-100">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-100" aria-hidden="true">
+                          {uploadActivity.progressPct !== null ? (
                             <div
                               className="h-full bg-blue-600 transition-transform"
-                              style={{ width: `${uploadActivity.progressPct}%` }}
+                              style={{ width: `${Math.max(0, Math.min(100, uploadActivity.progressPct))}%` }}
                             />
-                          </div>
-                        )}
+                          ) : (
+                            <div className="h-full w-1/2 animate-pulse rounded-full bg-blue-500" />
+                          )}
+                        </div>
                       </div>
                     )}
 

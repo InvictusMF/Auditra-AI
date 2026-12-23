@@ -465,13 +465,9 @@ export async function handleBatch3Route({
     return true;
   }
 
-  // Simulate score (read-only)
+  // Simulate score (read-only: ADMIN, assigned AUDITOR, or owning DEALER post-baseline)
   const simMatch = /^\/api\/v1\/audits\/([^/]+)\/simulate-score$/.exec(pathname);
   if (method === "POST" && simMatch) {
-    if (auth.account.role === "DEALER") {
-      sendError(res, 403, "FORBIDDEN", "Only AUDITOR or ADMIN can simulate scores.");
-      return true;
-    }
     const audId = decodeURIComponent(simMatch[1]);
     const body = await readJsonBody(req);
     const verifiedIds = Array.isArray(body?.mark_task_ids_verified) ? body.mark_task_ids_verified : [];
@@ -717,9 +713,21 @@ export async function handleBatch3Route({
     const sc = computeB3Score(b3State, "aud_b3_demo");
     sendJson(res, 200, {
       rankings: [
-        { rank: 1, outlet_id: "out_test_1", outlet_code: "TST-001", outlet_name: "Test Outlet Alpha", region: "West", audit_id: "aud_b3_demo", original_score: sc.original_score_display, current_score: sc.current_score_display, regional_average_current_score: sc.current_score_display },
+        {
+          rank: 1,
+          outlet_id: "out_test_1",
+          outlet_code: "TST-001",
+          outlet_name: "Test Outlet Alpha",
+          region: "West",
+          audit_id: "aud_b3_demo",
+          original_score: sc.original_score_display,
+          current_score: sc.current_score_display,
+          regional_average_original_score: sc.original_score_display,
+          regional_average_current_score: sc.current_score_display,
+          ranking_basis: "original_score",
+        },
       ],
-      regional_averages: { West: sc.current_score_display },
+      regional_averages: { West: sc.original_score_display },
     });
     return true;
   }

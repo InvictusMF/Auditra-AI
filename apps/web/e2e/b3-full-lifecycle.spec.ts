@@ -121,11 +121,11 @@ test.describe("Batch 3 Dealership Lifecycle, Corrections, Analytics & A11y", () 
     await expect(page.getByText(/Audit Baseline Approved/i)).toBeVisible();
     await page.getByRole("button", { name: "Mark Read" }).first().click();
 
-    // Dealer analytics must NOT expose peer rankings or simulator
+    // Dealer analytics must NOT expose peer rankings, while allowing own post-baseline read-only simulator
     await page.goto("/analytics");
     await expect(page.getByText("65.0%").first()).toBeVisible();
     await expect(page.getByText(/Outlet Rankings/i)).toHaveCount(0);
-    await expect(page.getByText(/What-If Score Simulator/i)).toHaveCount(0);
+    await expect(page.getByText(/What-If Score Simulator/i)).toBeVisible();
     await page.screenshot({
       path: saveShotPath("b3-dealer-analytics-desktop.png"),
       fullPage: true,

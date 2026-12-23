@@ -40,6 +40,11 @@ import {
   uploadRuleReferenceImage,
   type UpsertChecklistRuleInput,
 } from "@/lib/api";
+import {
+  approveChecklistRuleReference,
+  resolveChecklistRuleAnswerType,
+} from "@/lib/api-b3";
+import type { VerificationMode } from "@/lib/contracts-b3";
 import { useRoleGuard } from "@/lib/auth-context";
 import {
   RULE_SEVERITIES,
@@ -70,6 +75,7 @@ export default function ChecklistVersionBuilderPage({
   const { ready, account } = useRoleGuard(["ADMIN"]);
 
   const [data, setData] = useState<ChecklistVersionDto | null>(null);
+  const [checklistRevision, setChecklistRevision] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -120,6 +126,7 @@ export default function ChecklistVersionBuilderPage({
     setLoading(false);
     if (res.kind === "ok") {
       setData(res.payload);
+      setChecklistRevision(res.payload.revision ?? 1);
       setMetaTitle(res.payload.title);
       setMetaDesc(res.payload.description ?? "");
       setCloneTargetVersion(suggestNextVersion(res.payload.version));
@@ -342,12 +349,82 @@ export default function ChecklistVersionBuilderPage({
     setActionError(res.message);
   };
 
+  const handleResolveAnswerType = async (
+    ruleId: string,
+    verificationMode: VerificationMode,
+  ) => {
+    if (!data || !isDraft) {
+      return;
+    }
+    setActionError(null);
+    setActionNotice(null);
+    const res = await resolveChecklistRuleAnswerType({
+      checklistId,
+      version,
+      ruleId,
+      verificationMode,
+      answerTypeStatus: "confirmed",
+      ifMatchRevision: checklistRevision,
+    });
+    if (res.kind === "ok") {
+      if (res.revision !== null) {
+        setChecklistRevision(res.revision);
+      }
+      setActionNotice(`Confirmed answer type '${verificationMode}' for ${ruleId}.`);
+      await loadVersion();
+      return;
+    }
+    setActionError(res.message);
+    if (res.kind === "http_error" && res.category === "stale_revision") {
+      await loadVersion();
+    }
+  };
+
+  const handleApproveReference = async (rule: ChecklistRuleDto) => {
+    if (!data || !isDraft || !rule.reference_image_id) {
+      return;
+    }
+    setActionError(null);
+    setActionNotice(null);
+    const res = await approveChecklistRuleReference({
+      checklistId,
+      version,
+      ruleId: rule.rule_id,
+      referenceImageId: rule.reference_image_id,
+      ifMatchRevision: checklistRevision,
+    });
+    if (res.kind === "ok") {
+      if (res.revision !== null) {
+        setChecklistRevision(res.revision);
+      }
+      setActionNotice(`Approved reference image for ${rule.rule_id}.`);
+      await loadVersion();
+      return;
+    }
+    setActionError(res.message);
+    if (res.kind === "http_error" && res.category === "stale_revision") {
+      await loadVersion();
+    }
+  };
+
+  const unresolvedAnswerTypeRules = (data?.rules ?? []).filter(
+    (r) => r.answer_type_status === "needs_human_confirmation",
+  );
   const missingRefRules = (data?.rules ?? []).filter(
     (r) => r.reference_image_required && !r.reference_image_id,
+  );
+  const unapprovedRefRules = (data?.rules ?? []).filter(
+    (r) =>
+      data?.source_kind === "imported" &&
+      r.reference_image_required &&
+      Boolean(r.reference_image_id) &&
+      !r.reference_approved_at,
   );
   const canPublish =
     Boolean(isDraft) &&
     (data?.rules.length ?? 0) >= 1 &&
+    unresolvedAnswerTypeRules.length === 0 &&
+    unapprovedRefRules.length === 0 &&
     missingRefRules.length === 0;
 
   const handlePublish = async () => {
@@ -647,10 +724,63 @@ export default function ChecklistVersionBuilderPage({
                                   label="Ref Image Required"
                                 />
                               )}
+                              {rule.answer_type_status === "needs_human_confirmation" && (
+                                <StatusBadge
+                                  tone="danger"
+                                  label="Answer Type Unresolved"
+                                />
+                              )}
+                              {rule.verification_mode && (
+                                <StatusBadge
+                                  tone="info"
+                                  label={rule.verification_mode}
+                                />
+                              )}
+                              {rule.reference_image_required &&
+                                rule.reference_image_id &&
+                                rule.reference_approved_at && (
+                                  <StatusBadge tone="success" label="Ref Approved" />
+                                )}
                             </div>
                             <p className="font-mono text-xs text-slate-500">
-                              {rule.rule_id} · {rule.category}
+                              {rule.rule_id}
+                              {rule.source_question_id ? ` (source Q: ${rule.source_question_id})` : ""} · {rule.category}
                             </p>
+                            {isDraft &&
+                              rule.answer_type_status === "needs_human_confirmation" && (
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-950">
+                                  <span className="font-medium">Resolve answer type:</span>
+                                  {(["visual_only", "mixed", "manual_only"] as const).map(
+                                    (mode) => (
+                                      <button
+                                        key={mode}
+                                        type="button"
+                                        onClick={() =>
+                                          void handleResolveAnswerType(rule.rule_id, mode)
+                                        }
+                                        className="rounded border border-amber-400 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-amber-950 hover:bg-amber-100"
+                                      >
+                                        Confirm {mode}
+                                      </button>
+                                    ),
+                                  )}
+                                </div>
+                              )}
+                            {isDraft &&
+                              rule.reference_image_required &&
+                              rule.reference_image_id &&
+                              !rule.reference_approved_at && (
+                                <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-950">
+                                  <span>Reference uploaded — explicit admin approval required before publish.</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleApproveReference(rule)}
+                                    className="rounded bg-amber-700 px-2.5 py-1 font-medium text-white hover:bg-amber-800"
+                                  >
+                                    Approve Reference
+                                  </button>
+                                </div>
+                              )}
                           </div>
 
                           {isDraft && (

@@ -179,9 +179,9 @@ function AnalyticsContent() {
     return () => controller.abort();
   }, [account, loadAnalytics, ready]);
 
-  // Load candidate audits for simulator (AUDITOR / ADMIN only)
+  // Load candidate audits for simulator (ADMIN, assigned AUDITOR, and DEALER own post-baseline audits)
   useEffect(() => {
-    if (!ready || !account || account.role === "DEALER") {
+    if (!ready || !account) {
       return;
     }
     const controller = new AbortController();
@@ -201,7 +201,7 @@ function AnalyticsContent() {
   }, [account, ready]);
 
   useEffect(() => {
-    if (!simAuditId || !account || account.role === "DEALER") {
+    if (!simAuditId || !account) {
       setSimTasks([]);
       return;
     }
@@ -548,10 +548,10 @@ function AnalyticsContent() {
             <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Outlet Rankings — Current Score (Server-Computed, Competition Ties)
+                  Outlet Rankings — Baseline Original Score (Competition Ties)
                 </h2>
                 <span className="text-[11px] text-slate-500">
-                  Ranked by current score per backend services/analytics.py
+                  Ranked by immutable approved original score (1, 1, 3 ties)
                 </span>
               </div>
               {rankingsNotice && (
@@ -562,7 +562,7 @@ function AnalyticsContent() {
               {rankings && rankings.rankings.length > 0 ? (
                 <div className="mt-3 overflow-x-auto">
                   <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                    <caption className="sr-only">Outlet rankings by current score</caption>
+                    <caption className="sr-only">Outlet rankings by immutable baseline original score</caption>
                     <thead className="bg-slate-50 font-semibold text-slate-600">
                       <tr>
                         <th scope="col" className="px-3 py-2">Rank</th>
@@ -570,7 +570,7 @@ function AnalyticsContent() {
                         <th scope="col" className="px-3 py-2">Region</th>
                         <th scope="col" className="px-3 py-2 text-right">Original</th>
                         <th scope="col" className="px-3 py-2 text-right">Current</th>
-                        <th scope="col" className="px-3 py-2 text-right">Regional Avg (Current)</th>
+                        <th scope="col" className="px-3 py-2 text-right">Regional Avg (Original)</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -582,9 +582,9 @@ function AnalyticsContent() {
                             <span className="font-mono text-slate-500">({rk.outlet_code})</span>
                           </td>
                           <td className="px-3 py-2 text-slate-700">{rk.region ?? "Unassigned"}</td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums">{formatScoreOrDash(rk.original_score)}</td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-blue-700">{formatScoreOrDash(rk.current_score)}</td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600">{formatScoreOrDash(rk.regional_average_current_score)}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-blue-700">{formatScoreOrDash(rk.original_score)}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">{formatScoreOrDash(rk.current_score)}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-600">{formatScoreOrDash(rk.regional_average_original_score ?? rk.regional_average_current_score)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -598,8 +598,8 @@ function AnalyticsContent() {
             </section>
           )}
 
-          {/* Read-Only What-If Simulator (AUDITOR / ADMIN only) */}
-          {account.role !== "DEALER" && (
+          {/* Read-Only What-If Simulator (ADMIN, assigned AUDITOR, and DEALER own post-baseline audits) */}
+          {true && (
             <section
               aria-label="Read-only score what-if simulator"
               className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/40 p-5"
@@ -625,13 +625,13 @@ function AnalyticsContent() {
                 </p>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-end gap-3">
-                    <label className="space-y-1 text-xs">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+                    <label className="block w-full min-w-0 space-y-1 text-xs sm:w-auto sm:max-w-md sm:flex-1">
                       <span className="font-medium text-slate-700">Audit</span>
                       <select
                         value={simAuditId}
                         onChange={(e) => setSimAuditId(e.target.value)}
-                        className="block min-h-[38px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                        className="block min-h-[38px] w-full min-w-0 max-w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
                       >
                         {simAudits.map((a) => (
                           <option key={a.audit_id} value={a.audit_id}>
@@ -644,7 +644,7 @@ function AnalyticsContent() {
                       type="button"
                       disabled={simBusy || !simAuditId}
                       onClick={() => void handleRunSimulation()}
-                      className="inline-flex min-h-[38px] items-center rounded-md bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                      className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-md bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                     >
                       {simBusy ? "Calculating..." : "Simulate Selected Fixes"}
                     </button>
