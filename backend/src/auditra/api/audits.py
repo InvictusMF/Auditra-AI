@@ -678,11 +678,11 @@ def reassign_auditor(
     ).scalar_one_or_none()
     if audit is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit not found.")
-    if audit.status == "review_completed":
+    if audit.status in {"review_completed", "closed", "superseded"}:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "INVALID_STATE_TRANSITION",
-            "Cannot reassign auditor after review completion.",
+            f"Cannot reassign auditor after audit is '{audit.status}'.",
         )
 
     new_auditor = session.get(Account, payload.assigned_auditor_user_id.strip())
