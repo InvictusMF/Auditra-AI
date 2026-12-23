@@ -144,3 +144,99 @@ def mark_notification_read(
         notif.read_at = now or datetime.now(timezone.utc)
         session.flush()
     return notif
+
+
+def sweep_overdue_notifications(
+    session: Session,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Idempotently emit deduplicated overdue alerts for active audits and corrective tasks.
+
+    Returns the count of newly inserted notifications (0 on repeated/concurrent runs).
+    """
+    from auditra.models import Account, Audit, CorrectiveTask, Outlet
+
+    ts = now or datetime.now(timezone.utc)
+    inserted = 0
+
+    admin_ids = list(
+        session.execute(
+            select(Account.user_id).where(Account.role == "ADMIN", Account.status == "active")
+        )
+        .scalars()
+        .all()
+    )
+
+    # 1. Overdue active audits (assigned / in_progress / retake_requested)
+    audits = (
+        session.execute(
+            select(Audit, Outlet)
+            .join(Outlet, Outlet.outlet_id == Audit.outlet_id)
+            .where(Audit.status.in_(("assigned", "in_progress", "retake_requested")))
+        )
+        .all()
+    )
+    for audit, outlet in audits:
+        eff_due = audit.active_retake_due_at or audit.due_at
+        due_utc = eff_due.replace(tzinfo=timezone.utc) if eff_due.tzinfo is None else eff_due.astimezone(timezone.utc)
+        if ts <= due_utc:
+            continue
+        due_tag = due_utc.strftime("%Y%m%dT%H%MZ")
+        recipients = set(admin_ids)
+        if outlet.assigned_dealer_user_id:
+            recipients.add(outlet.assigned_dealer_user_id)
+        if audit.status == "retake_requested":
+            recipients.add(audit.assigned_auditor_user_id)
+        for uid in sorted(recipients):
+            res = emit_notification(
+                session,
+                recipient_user_id=uid,
+                company_id=audit.company_id,
+                audit_id=audit.audit_id,
+                event_type="task_overdue",
+                priority="critical",
+                title=f"Overdue Audit: {outlet.code}",
+                body=f"Audit {audit.audit_id} ({audit.status}) passed its deadline.",
+                dedupe_key=f"overdue:audit:{audit.audit_id}:{due_tag}",
+                deep_link=f"/audits/{audit.audit_id}",
+                created_at=ts,
+            )
+            if res is not None:
+                inserted += 1
+
+    # 2. Overdue unresolved corrective tasks
+    tasks = (
+        session.execute(
+            select(CorrectiveTask, Audit)
+            .join(Audit, Audit.audit_id == CorrectiveTask.audit_id)
+            .where(CorrectiveTask.status != "resolved")
+        )
+        .all()
+    )
+    for task, audit in tasks:
+        due_utc = task.due_at.replace(tzinfo=timezone.utc) if task.due_at.tzinfo is None else task.due_at.astimezone(timezone.utc)
+        if ts <= due_utc:
+            continue
+        due_tag = due_utc.strftime("%Y%m%dT%H%MZ")
+        recipients = {task.owner_user_id, audit.assigned_auditor_user_id, *admin_ids}
+        for uid in sorted(recipients):
+            res = emit_notification(
+                session,
+                recipient_user_id=uid,
+                company_id=task.company_id,
+                audit_id=task.audit_id,
+                task_id=task.task_id,
+                event_type="task_overdue",
+                priority="critical",
+                title=f"Overdue Corrective Task: {task.rule_id}",
+                body=f"Task {task.task_id} ({task.status}) passed its deadline.",
+                dedupe_key=f"overdue:task:{task.task_id}:{due_tag}",
+                deep_link=f"/tasks/{task.task_id}",
+                created_at=ts,
+            )
+            if res is not None:
+                inserted += 1
+
+    session.flush()
+    return inserted

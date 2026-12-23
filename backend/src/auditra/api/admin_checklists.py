@@ -102,6 +102,15 @@ def _build_rule_dto(rule: ChecklistRule) -> ChecklistRuleDto:
         ),
         display_order=rule.display_order,
         latest_evidence_id=None,
+        verification_mode=getattr(rule, "verification_mode", "visual_only") or "visual_only",
+        answer_type_status=getattr(rule, "answer_type_status", "confirmed") or "confirmed",
+        source_question_id=getattr(rule, "source_question_id", None),
+        stable_key=getattr(rule, "stable_key", None),
+        focus_area_id=getattr(rule, "focus_area_id", None),
+        retake_guidance=getattr(rule, "retake_guidance", None),
+        subject_linkage=getattr(rule, "subject_linkage", None),
+        reference_approved_by=getattr(rule, "reference_approved_by", None),
+        reference_approved_at=getattr(rule, "reference_approved_at", None),
     )
 
 
@@ -116,6 +125,9 @@ def _build_version_dto(checklist: Checklist) -> ChecklistVersionDto:
         title=checklist.title,
         description=checklist.description,
         status=checklist.status,  # type: ignore[arg-type]
+        revision=getattr(checklist, "revision", 1) or 1,
+        source_kind=getattr(checklist, "source_kind", "manual") or "manual",
+        source_fingerprint=getattr(checklist, "source_fingerprint", None),
         published_at=checklist.published_at,
         created_by=checklist.created_by,
         created_at=checklist.created_at,
@@ -276,11 +288,13 @@ def create_checklist_draft(
 def get_checklist_version(
     checklist_id: str,
     version: str,
+    response: Response,
     _auth: AuthenticatedContext = Depends(require_admin),
     session: Session = Depends(get_db_session),
 ) -> ChecklistVersionDto:
-    """Inspect a specific checklist version and its ordered rules."""
+    """Inspect a specific checklist version and its ordered rules with strong revision ETag."""
     loaded = _get_version_or_404(session, checklist_id=checklist_id, version=version)
+    set_etag_header(response, getattr(loaded, "revision", 1) or 1)
     return _build_version_dto(loaded)
 
 

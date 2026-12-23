@@ -611,11 +611,11 @@ def revise_audit_deadline(
     ).scalar_one_or_none()
     if audit is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit not found.")
-    if audit.status == "review_completed":
+    if audit.status in {"review_completed", "closed", "superseded"}:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "INVALID_STATE_TRANSITION",
-            "Cannot revise deadline after review completion.",
+            f"Cannot revise deadline while audit is in '{audit.status}' status.",
         )
 
     previous_due = _as_utc(audit.due_at)
@@ -774,7 +774,8 @@ def get_audit_history(
             actor_names[acct.user_id] = acct.full_name
 
     is_dealer_before_complete = (
-        auth.account.role == "DEALER" and audit.status != "review_completed"
+        auth.account.role == "DEALER"
+        and audit.status not in {"review_completed", "correction_open", "closed"}
     )
     dtos = []
     for ev in events:
@@ -783,7 +784,15 @@ def get_audit_history(
             "na_decision_recorded",
         }:
             continue
-        dtos.append(build_audit_event_dto(ev, actor_names=actor_names))
+        dto = build_audit_event_dto(ev, actor_names=actor_names)
+        if auth.account.role == "DEALER" and dto.payload:
+            # Redact internal diagnostic/provider traces from dealer timeline payloads
+            dto.payload = {
+                k: v
+                for k, v in dto.payload.items()
+                if k not in {"analysis_job_ids", "internal_note", "trace_id", "model_name", "prompt_version", "finding_id"}
+            }
+        dtos.append(dto)
     return AuditHistoryResponse(events=dtos)
 
 
@@ -1360,11 +1369,12 @@ def submit_dealer_audit(
             )
 
     rule_lookup = {r.rule_id: r for r in audit.audit_rules}
-    linked_slots_by_rule: dict[str, set[str]] = {}
+    linked_evidence_by_slot: dict[str, set[str]] = {}
     for lk in links_for_draft:
-        linked_slots_by_rule.setdefault(lk.rule_id, set()).add(lk.view_slot_id)
+        if lk.evidence_id in all_unique_eids:
+            linked_evidence_by_slot.setdefault(lk.view_slot_id, set()).add(lk.evidence_id)
 
-    req_slots_by_rule: dict[str, set[str]] = {}
+    req_slots_by_rule: dict[str, list[tuple[str, int]]] = {}
     if locked_audit.lifecycle_version == "v3":
         for sl in session.execute(
             select(RequiredViewSlot).where(
@@ -1373,7 +1383,7 @@ def submit_dealer_audit(
                 RequiredViewSlot.required_count >= 1,
             )
         ).scalars():
-            req_slots_by_rule.setdefault(sl.rule_id, set()).add(sl.view_slot_id)
+            req_slots_by_rule.setdefault(sl.rule_id, []).append((sl.view_slot_id, sl.required_count))
 
     missing_rules: list[str] = []
     for rid in sorted(required_rule_ids):
@@ -1385,8 +1395,8 @@ def submit_dealer_audit(
         if not has_ev:
             missing_rules.append(rid)
             continue
-        req_slots = req_slots_by_rule.get(rid, set())
-        if req_slots and not req_slots.issubset(linked_slots_by_rule.get(rid, set())):
+        slot_reqs = req_slots_by_rule.get(rid, [])
+        if any(len(linked_evidence_by_slot.get(slot_id, set())) < req_cnt for slot_id, req_cnt in slot_reqs):
             missing_rules.append(rid)
 
     if missing_rules:

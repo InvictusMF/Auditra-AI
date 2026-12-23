@@ -768,7 +768,12 @@ def complete_audit_review(
     if locked_audit.lifecycle_version == "v3":
         idem_key = require_idempotency_key(idempotency_key)
         note_val = payload.summary_note.strip() if payload and payload.summary_note and payload.summary_note.strip() else None
-        req_hash = canonical_request_hash({"audit_id": audit_id, "summary_note": note_val})
+        task_specs_val = payload.task_specs if payload else None
+        req_hash = canonical_request_hash({
+            "audit_id": audit_id,
+            "summary_note": note_val,
+            "task_specs": [s.model_dump(mode="json") for s in task_specs_val] if task_specs_val is not None else None,
+        })
         replay = lookup_idempotency_replay(
             session,
             company_id=locked_audit.company_id,
@@ -789,6 +794,7 @@ def complete_audit_review(
             actor_user_id=auth.account.user_id,
             actor_role=auth.account.role,
             summary_note=note_val,
+            task_specs=task_specs_val,
         )
         save_idempotency_record(
             session,

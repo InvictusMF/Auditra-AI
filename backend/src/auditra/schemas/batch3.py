@@ -155,6 +155,7 @@ class CapturePlanDto(BaseModel):
     lifecycle_version: str
     revision: int
     consent_status: Literal["absent", "granted", "withdrawn"]
+    upload_mode: UploadModeLiteral = "local_multipart"
     rules: list[CapturePlanRuleDto]
 
 
@@ -309,6 +310,7 @@ class ApprovalPreviewDto(BaseModel):
     score_preview: RationalScoreDto
     will_open_correction: bool
     open_task_count: int
+    pending_weight: int = 0
     items: list[ApprovalPreviewItemDto]
 
 

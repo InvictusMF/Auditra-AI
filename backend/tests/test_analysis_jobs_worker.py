@@ -250,6 +250,8 @@ def test_worker_fencing_lease_recovery_non_retryable_and_unauthorized_evidence_r
                 **os.environ,
                 "AUDITRA_DATABASE_URL": pg_test_url,
                 "AUDITRA_EVIDENCE_STORAGE_DIR": str(settings.evidence_storage_dir),
+                "AUDITRA_GEMINI_API_KEY": "",
+                "AUDITRA_ENVIRONMENT": "test",
             },
             check=False,
         )

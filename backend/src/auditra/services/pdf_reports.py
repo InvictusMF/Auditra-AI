@@ -1,4 +1,4 @@
-"""Offline local PDF report generation with fpdf2, audience redaction, thumbnails, and immutable snapshots."""
+"""Offline local PDF report generation with Unicode TTF support, privacy-verified thumbnails, and immutable snapshots."""
 
 from __future__ import annotations
 
@@ -16,27 +16,44 @@ from sqlalchemy.orm import Session
 
 from auditra.api.errors import ApiError
 from auditra.models import (
+    Account,
     Audit,
     AuditBaseline,
     AuditBaselineItem,
+    CorrectionProofAttempt,
     CorrectiveTask,
+    Evidence,
+    ProofVerificationDecision,
     ReportSnapshot,
     ReuseCandidate,
 )
 from auditra.services.corrections import compute_current_audit_score
+from auditra.services.privacy_pipeline import verify_and_load_cleared_derivation
 from auditra.services.storage import StorageBackend
 
 _FONT_CANDIDATES = (
     Path(r"C:\Windows\Fonts\arial.ttf"),
+    Path(r"C:\Windows\Fonts\segoeui.ttf"),
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
     Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
 )
+_RENDERER_VERSION = "b3-pdf-2.0"
 
 
-def _safe_text(text: str | None) -> str:
+def _find_unicode_font() -> Path | None:
+    for candidate in _FONT_CANDIDATES:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _clean_text(text: str | None, *, unicode_enabled: bool) -> str:
     if not text:
         return ""
-    return " ".join(text.encode("latin-1", errors="replace").decode("latin-1").split())
+    collapsed = " ".join(text.split())
+    if unicode_enabled:
+        return collapsed
+    return collapsed.encode("latin-1", errors="replace").decode("latin-1")
 
 
 def _make_thumbnail_bytes(raw_bytes: bytes, *, max_dim: int = 320) -> bytes:
@@ -50,29 +67,44 @@ def _make_thumbnail_bytes(raw_bytes: bytes, *, max_dim: int = 320) -> bytes:
 
 
 class _AuditReportPdf(FPDF):
-    def __init__(self, header_title: str, *args, **kwargs) -> None:
+    def __init__(self, header_title: str, unicode_font: Path | None, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._header_title = header_title
+        self._font_family_name = "Helvetica"
+        self.unicode_enabled = False
+        if unicode_font is not None:
+            try:
+                self.add_font("AuditraSans", "", str(unicode_font))
+                self.add_font("AuditraSans", "B", str(unicode_font))
+                self.add_font("AuditraSans", "I", str(unicode_font))
+                self._font_family_name = "AuditraSans"
+                self.unicode_enabled = True
+            except Exception:
+                self._font_family_name = "Helvetica"
+                self.unicode_enabled = False
+
+    def use_font(self, style: str = "", size: int = 9) -> None:
+        self.set_font(self._font_family_name, style, size)
 
     def header(self) -> None:
-        self.set_font("Helvetica", "B", 11)
-        self.cell(0, 8, _safe_text(self._header_title), new_x="LMARGIN", new_y="NEXT")
+        self.use_font("B", 11)
+        self.cell(0, 8, _clean_text(self._header_title, unicode_enabled=self.unicode_enabled), new_x="LMARGIN", new_y="NEXT")
         self.line(10, self.get_y(), 200, self.get_y())
         self.ln(3)
 
     def footer(self) -> None:
         self.set_y(-12)
-        self.set_font("Helvetica", "I", 8)
+        self.use_font("I", 8)
         self.cell(0, 8, f"Page {self.page_no()}/{{nb}}", align="C")
 
 
 def _draw_table_header(pdf: _AuditReportPdf) -> None:
-    pdf.set_font("Helvetica", "B", 9)
+    pdf.use_font("B", 8)
     pdf.set_fill_color(230, 236, 244)
-    pdf.cell(35, 7, "Rule ID", border=1, fill=True)
-    pdf.cell(95, 7, "Rule Title", border=1, fill=True)
-    pdf.cell(20, 7, "Weight", border=1, fill=True)
-    pdf.cell(40, 7, "Outcome", border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(34, 7, "Rule ID", border=1, fill=True)
+    pdf.cell(96, 7, "Rule Title", border=1, fill=True)
+    pdf.cell(18, 7, "Weight", border=1, fill=True)
+    pdf.cell(42, 7, "Outcome", border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
 
 
 def render_audit_pdf_bytes(
@@ -83,29 +115,40 @@ def render_audit_pdf_bytes(
     audience: str,
     storage: StorageBackend,
 ) -> bytes:
-    """Render deterministic local PDF bytes for `(audit, stage, audience)`."""
+    """Render deterministic local PDF bytes for `(audit, stage, audience)` with strict privacy thumbnail checks."""
     baseline = session.execute(
         select(AuditBaseline).where(AuditBaseline.audit_id == audit.audit_id)
     ).scalar_one_or_none()
     score = compute_current_audit_score(session, audit.audit_id)
+    unicode_font = _find_unicode_font()
 
-    pdf = _AuditReportPdf(f"Auditra AI Compliance Report - {stage.upper()} ({audience.upper()})")
+    pdf = _AuditReportPdf(
+        f"Auditra AI Compliance Report — {stage.upper()} ({audience.upper()})",
+        unicode_font=unicode_font,
+    )
     pdf.alias_nb_pages()
     pdf.set_auto_page_break(auto=True, margin=16)
     pdf.add_page()
+    u = pdf.unicode_enabled
 
-    pdf.set_font("Helvetica", "", 10)
-    pdf.cell(0, 6, _safe_text(f"Audit ID: {audit.audit_id}   |   Status: {audit.status}   |   Revision: {audit.revision}"), new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(0, 6, _safe_text(f"Outlet: {audit.outlet.code} - {audit.outlet.name} ({audit.outlet.city})"), new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(0, 6, _safe_text(f"Checklist: {audit.checklist_id} v{audit.checklist_version}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.use_font("", 9)
+    pdf.multi_cell(0, 5.5, _clean_text(f"Audit ID: {audit.audit_id}  |  Status: {audit.status}  |  Lifecycle: {audit.lifecycle_version}  |  Revision: {audit.revision}", unicode_enabled=u), new_x="LMARGIN", new_y="NEXT")
+    pdf.multi_cell(0, 5.5, _clean_text(f"Outlet: {audit.outlet.code} — {audit.outlet.name} ({audit.outlet.city or '—'})", unicode_enabled=u), new_x="LMARGIN", new_y="NEXT")
+    pdf.multi_cell(0, 5.5, _clean_text(f"Checklist: {audit.checklist_id} v{audit.checklist_version}", unicode_enabled=u), new_x="LMARGIN", new_y="NEXT")
+    if baseline is not None:
+        approver = session.get(Account, baseline.approved_by)
+        approver_label = approver.full_name if approver else baseline.approved_by
+        pdf.multi_cell(0, 5.5, _clean_text(f"Approved by: {approver_label}  |  Approved at (UTC): {baseline.approved_at.isoformat()}", unicode_enabled=u), new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(0, 5.5, _clean_text(f"Weights: T={baseline.total_scorable_weight_t}, P={baseline.passed_weight_p}, F={baseline.failed_weight_f}, Exempt={baseline.exempt_weight}, Unresolved critical={baseline.unresolved_critical_count}", unicode_enabled=u), new_x="LMARGIN", new_y="NEXT")
     if not score.is_unscorable:
-        pdf.cell(
+        pdf.multi_cell(
             0,
-            6,
-            _safe_text(
-                f"Coverage: {score.coverage_score_display}%   |   "
-                f"Original Score: {score.original_score_display}% ({score.original_grade})   |   "
-                f"Current Score: {score.current_score_display}% ({score.current_grade})"
+            5.5,
+            _clean_text(
+                f"Coverage: {score.coverage_score_display or '—'}%  |  "
+                f"Original Score: {score.original_score_display or '—'}% ({score.original_grade or '—'})  |  "
+                f"Current Score: {score.current_score_display or '—'}% ({score.current_grade or '—'})",
+                unicode_enabled=u,
             ),
             new_x="LMARGIN",
             new_y="NEXT",
@@ -116,35 +159,30 @@ def render_audit_pdf_bytes(
         reuse_count = len(
             session.execute(select(ReuseCandidate).where(ReuseCandidate.audit_id == audit.audit_id)).scalars().all()
         )
-        pdf.set_font("Helvetica", "B", 9)
-        pdf.cell(
-            0,
-            6,
-            _safe_text(f"[INTERNAL DIAGNOSTICS] Reuse candidates flagged: {reuse_count}"),
-            new_x="LMARGIN",
-            new_y="NEXT",
-        )
+        pdf.use_font("B", 8)
+        pdf.multi_cell(0, 5, _clean_text(f"[INTERNAL DIAGNOSTICS] Reuse candidates flagged: {reuse_count}", unicode_enabled=u), new_x="LMARGIN", new_y="NEXT")
         pdf.ln(2)
 
     _draw_table_header(pdf)
-    pdf.set_font("Helvetica", "", 8)
-    baseline_items = {}
+    pdf.use_font("", 8)
+    baseline_items: dict[str, AuditBaselineItem] = {}
     if baseline is not None:
         for it in session.execute(
             select(AuditBaselineItem).where(AuditBaselineItem.baseline_id == baseline.baseline_id)
         ).scalars():
-            baseline_items[it.rule_id] = it.final_outcome
+            baseline_items[it.rule_id] = it
 
     for ar in sorted(audit.audit_rules, key=lambda r: (r.display_order_snapshot, r.rule_id)):
         if pdf.get_y() > 265:
             pdf.add_page()
             _draw_table_header(pdf)
-            pdf.set_font("Helvetica", "", 8)
-        outcome = baseline_items.get(ar.rule_id, "pending")
-        pdf.cell(35, 6, _safe_text(ar.rule_id[:20]), border=1)
-        pdf.cell(95, 6, _safe_text(ar.title_snapshot[:55]), border=1)
-        pdf.cell(20, 6, str(ar.weight_snapshot), border=1)
-        pdf.cell(40, 6, _safe_text(outcome), border=1, new_x="LMARGIN", new_y="NEXT")
+            pdf.use_font("", 8)
+        it = baseline_items.get(ar.rule_id)
+        outcome = it.final_outcome if it else "pending"
+        pdf.cell(34, 6, _clean_text(ar.rule_id[:20], unicode_enabled=u), border=1)
+        pdf.cell(96, 6, _clean_text(ar.title_snapshot[:55], unicode_enabled=u), border=1)
+        pdf.cell(18, 6, str(ar.weight_snapshot), border=1)
+        pdf.cell(42, 6, _clean_text(outcome, unicode_enabled=u), border=1, new_x="LMARGIN", new_y="NEXT")
 
     tasks = (
         session.execute(
@@ -157,48 +195,82 @@ def render_audit_pdf_bytes(
     )
     if tasks:
         pdf.ln(4)
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 6, "Corrective Actions", new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font("Helvetica", "", 9)
+        pdf.use_font("B", 10)
+        pdf.cell(0, 6, "Corrective Actions & Proof Attempts", new_x="LMARGIN", new_y="NEXT")
+        pdf.use_font("", 8)
         for tk in tasks:
-            pdf.cell(
+            pdf.multi_cell(
                 0,
                 5,
-                _safe_text(
-                    f"- {tk.rule_id} [{tk.status}] (weight={tk.weight_snapshot}, credited={tk.verified_credit_granted}): {tk.instruction[:90]}"
+                _clean_text(
+                    f"• {tk.rule_id} [{tk.status}] (weight={tk.weight_snapshot}, severity={tk.severity}, credited={tk.verified_credit_granted}): {tk.instruction}",
+                    unicode_enabled=u,
                 ),
                 new_x="LMARGIN",
                 new_y="NEXT",
             )
+            attempts = (
+                session.execute(
+                    select(CorrectionProofAttempt)
+                    .where(CorrectionProofAttempt.task_id == tk.task_id)
+                    .order_by(CorrectionProofAttempt.attempt_number.asc())
+                )
+                .scalars()
+                .all()
+            )
+            for att in attempts:
+                dec = session.execute(
+                    select(ProofVerificationDecision).where(ProofVerificationDecision.proof_id == att.proof_id)
+                ).scalar_one_or_none()
+                dec_txt = f" — {dec.decision.upper()}: {dec.reason}" if dec else " — pending verification"
+                pdf.multi_cell(
+                    0,
+                    4.5,
+                    _clean_text(f"    Attempt #{att.attempt_number} ({att.status}){dec_txt}", unicode_enabled=u),
+                    new_x="LMARGIN",
+                    new_y="NEXT",
+                )
 
-    # Embed bounded evidence thumbnails for up to 4 evidence rules
-    ev_rules = [ar for ar in audit.audit_rules if ar.latest_evidence_id][:4]
+    # Privacy-verified thumbnails ONLY: never fall back to raw original bytes.
+    ev_rules = [ar for ar in audit.audit_rules if ar.latest_evidence_id][:6]
+    embedded_any = False
     if ev_rules:
-        from auditra.models import Evidence
-
         pdf.ln(4)
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 6, "Evidence Thumbnails", new_x="LMARGIN", new_y="NEXT")
+        pdf.use_font("B", 10)
+        pdf.cell(0, 6, "Privacy-Cleared Evidence Thumbnails", new_x="LMARGIN", new_y="NEXT")
         for ar in ev_rules:
+            if not ar.latest_evidence_id:
+                continue
             ev = session.get(Evidence, ar.latest_evidence_id)
             if ev is None:
                 continue
-            key = ev.derived_privacy_key if (ev.derived_privacy_key and storage.exists(ev.derived_privacy_key)) else ev.storage_key
-            if not storage.exists(key):
+            disp, derived_bytes = verify_and_load_cleared_derivation(
+                session,
+                evidence_id=ev.evidence_id,
+                storage=storage,
+            )
+            if disp != "cleared" or derived_bytes is None:
+                pdf.use_font("I", 8)
+                pdf.cell(
+                    0,
+                    5,
+                    _clean_text(f"Rule {ar.rule_id}: thumbnail withheld pending privacy clearance ({disp}).", unicode_enabled=u),
+                    new_x="LMARGIN",
+                    new_y="NEXT",
+                )
                 continue
-            thumb = _make_thumbnail_bytes(storage.get_bytes(key))
+            thumb = _make_thumbnail_bytes(derived_bytes)
             if pdf.get_y() > 235:
                 pdf.add_page()
-            pdf.set_font("Helvetica", "", 8)
-            pdf.cell(0, 5, _safe_text(f"Rule {ar.rule_id}:"), new_x="LMARGIN", new_y="NEXT")
+            pdf.use_font("", 8)
+            pdf.cell(0, 5, _clean_text(f"Rule {ar.rule_id}:", unicode_enabled=u), new_x="LMARGIN", new_y="NEXT")
             pdf.image(BytesIO(thumb), w=42)
             pdf.ln(2)
+            embedded_any = True
+    del embedded_any
 
     out = pdf.output()
     return bytes(out)
-
-
-_RENDERER_VERSION = "b3-pdf-1.0"
 
 
 def _norm_audience(audience: str) -> str:

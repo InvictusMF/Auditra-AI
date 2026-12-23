@@ -163,6 +163,8 @@ def build_audit_rule_dto(audit_rule: AuditRule) -> ChecklistRuleDto:
         reference_image_url=f"/api/v1/reference-images/{ref_id}/file" if ref_id else None,
         display_order=display_order,
         latest_evidence_id=audit_rule.latest_evidence_id,
+        verification_mode=getattr(audit_rule, "verification_mode_snapshot", "visual_only") or "visual_only",
+        source_question_id=getattr(audit_rule, "source_question_id_snapshot", None),
     )
 
 
@@ -225,6 +227,10 @@ def build_analysis_job_dto(job: AnalysisJob) -> AnalysisJobDto:
         submission_version=job.submission_version,
         audit_id=job.audit_id,
         rule_id=job.rule_id,
+        job_purpose=getattr(job, "job_purpose", None),
+        verification_mode=getattr(job, "verification_mode", None),
+        proof_id=getattr(job, "proof_id", None),
+        privacy_disposition=getattr(job, "privacy_disposition", None),
         status=ProcessingStatus(job.status),
         attempt_count=job.attempt_count,
         max_attempts=job.max_attempts,

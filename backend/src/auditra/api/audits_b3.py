@@ -156,6 +156,7 @@ def get_audit_capture_plan(
     response: Response,
     auth: AuthenticatedContext = Depends(get_authenticated_context),
     session: Session = Depends(get_db_session),
+    storage: StorageBackend = Depends(get_storage_backend),
 ) -> CapturePlanDto:
     """Return Batch 3 capture plan including required view slots and consent state."""
     audit = authorize_audit_read(
@@ -235,6 +236,7 @@ def get_audit_capture_plan(
         lifecycle_version=audit.lifecycle_version,
         revision=audit.revision,
         consent_status=consent_status,  # type: ignore[arg-type]
+        upload_mode="direct_put" if isinstance(storage, S3CompatibleEvidenceStorage) else "local_multipart",
         rules=rules_out,
     )
 
@@ -669,7 +671,7 @@ def finalize_upload_intent(
     )
 
     dhash_hex = compute_dhash_hex(validated.image_bytes)
-    warnings = [w.model_dump() for w in assess_image_quality(validated.image_bytes, validated.media_type, max_image_pixels=settings.max_image_pixels)]
+    warnings = [w.model_dump(mode="json") for w in assess_image_quality(validated.image_bytes, validated.media_type, max_image_pixels=settings.max_image_pixels)]
 
     ar.last_upload_sequence += 1
     ev = Evidence(

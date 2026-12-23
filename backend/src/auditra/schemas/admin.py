@@ -177,6 +177,19 @@ class ChecklistRuleDto(BaseModel):
     reference_image_url: str | None = None
     display_order: int
     latest_evidence_id: str | None = None
+    verification_mode: str = "visual_only"
+    answer_type_status: str = "confirmed"
+    source_question_id: str | None = None
+    stable_key: str | None = None
+    focus_area_id: str | None = None
+    retake_guidance: str | None = None
+    subject_linkage: str | None = None
+    reference_approved_by: str | None = None
+    reference_approved_at: datetime | None = None
+
+    @field_serializer("reference_approved_at")
+    def _ser_ref_approved(self, value: datetime | None) -> str | None:
+        return _ser_dt(value)
 
 
 class ChecklistVersionDto(BaseModel):
@@ -187,6 +200,9 @@ class ChecklistVersionDto(BaseModel):
     title: str
     description: str | None = None
     status: ChecklistStatus
+    revision: int = 1
+    source_kind: str = "manual"
+    source_fingerprint: str | None = None
     published_at: datetime | None = None
     created_by: str | None = None
     created_at: datetime | None = None

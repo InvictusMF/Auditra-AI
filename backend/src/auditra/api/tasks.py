@@ -147,11 +147,16 @@ def simulate_score_what_if(
     auth: AuthenticatedContext = Depends(get_authenticated_context),
     session: Session = Depends(get_db_session),
 ) -> SimulateScoreResponseDto:
-    """Read-only score simulator performing zero database writes."""
-    if auth.account.role not in {"AUDITOR", "ADMIN"}:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only AUDITOR or ADMIN can run score simulations.")
+    """Read-only score simulator performing zero database writes (ADMIN, assigned AUDITOR, or owning DEALER post-baseline)."""
+    if auth.account.role not in {"AUDITOR", "ADMIN", "DEALER"}:
+        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Unsupported role for score simulation.")
     audit = authorize_audit_read(session, audit_id=audit_id, user_id=auth.account.user_id, user_role=auth.account.role)
-    return simulate_audit_score(session, audit=audit, payload=payload)
+    return simulate_audit_score(
+        session,
+        audit=audit,
+        payload=payload,
+        require_baseline=(auth.account.role == "DEALER"),
+    )
 
 
 @tasks_router.get("", response_model=list[CorrectiveTaskDto])
@@ -316,7 +321,7 @@ def upload_task_proof_evidence(
         expected_sha256=validated.sha256_hex,
     )
     dhash_hex = compute_dhash_hex(validated.image_bytes)
-    warnings = [w.model_dump() for w in assess_image_quality(validated.image_bytes, validated.media_type, max_image_pixels=settings.max_image_pixels)]
+    warnings = [w.model_dump(mode="json") for w in assess_image_quality(validated.image_bytes, validated.media_type, max_image_pixels=settings.max_image_pixels)]
 
     ar.last_upload_sequence += 1
     ev = Evidence(
@@ -406,13 +411,21 @@ def verify_corrective_proof(
     response: Response,
     if_match: str | None = Header(default=None, alias="If-Match"),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    auth: AuthenticatedContext = Depends(require_auditor_or_admin_mutation),
+    auth: AuthenticatedContext = Depends(require_csrf_and_origin),
     session: Session = Depends(get_db_session),
 ):
-    """Accept or reject a pending proof attempt (`65->85->85->100` scoring + auto-closure when last resolved)."""
+    """Accept or reject a pending proof attempt (assigned AUDITOR only; ADMIN forbidden)."""
     task, audit = _load_and_authorize_task(session, task_id=task_id, auth=auth, lock=True)
-    if auth.account.role == "AUDITOR" and audit.assigned_auditor_user_id != auth.account.user_id:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only the assigned auditor or admin may verify proofs.")
+    if (
+        auth.account.role != "AUDITOR"
+        or audit.assigned_auditor_user_id != auth.account.user_id
+        or audit.outlet.assigned_dealer_user_id == auth.account.user_id
+    ):
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Only the active assigned auditor (distinct from submitter) may verify corrective proofs.",
+        )
 
     idem_key = require_idempotency_key(idempotency_key)
     req_hash = canonical_request_hash(payload.model_dump())

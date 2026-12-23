@@ -149,6 +149,15 @@ def retry_failed_analysis_job(
             "INVALID_STATE_TRANSITION",
             f"Cannot retry job in '{job.status}' status.",
         )
+    if job.privacy_disposition and job.privacy_disposition != "cleared":
+        from auditra.services.privacy_pipeline import get_audit_consent_status
+
+        if get_audit_consent_status(session, audit_id=job.audit_id) != "granted":
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "PRIVACY_CONSENT_REQUIRED",
+                f"Cannot retry job blocked by privacy policy ({job.privacy_disposition}) until active consent and clearance are recorded.",
+            )
     job.status = "pending"
     job.attempt_count = 0
     job.next_retry_at = None

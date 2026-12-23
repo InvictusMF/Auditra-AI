@@ -303,7 +303,28 @@ def test_concurrent_approval_and_proof_decision_races_and_reassignment_authz(see
     try:
         sf = build_session_factory(eng)
         st = LocalEvidenceStorage(seeded_pg.resolve_evidence_storage_dir())
-        assert process_one_job(sf, storage=st, analyzer=_MockPr22CorrectionAnalyzer(), settings=seeded_pg) == "completed"
+        from sqlalchemy import select
+        from auditra.models import Evidence
+        from auditra.services.privacy_pipeline import process_evidence_privacy_derivation
+
+        with session_scope(sf) as s:
+            for ev in s.execute(select(Evidence).where(Evidence.audit_id == aid)).scalars().all():
+                raw = st.get_bytes(ev.storage_key)
+                process_evidence_privacy_derivation(s, evidence=ev, raw_bytes=raw, storage=st, explicit_clearance=True)
+        # Drain the initial_review job first so the next claimed job is the correction_comparison proof job.
+        from auditra.models import AnalysisJob
+        with session_scope(sf) as s:
+            for j in s.execute(select(AnalysisJob).where(AnalysisJob.audit_id == aid, AnalysisJob.job_purpose != "correction_comparison")).scalars().all():
+                j.status = "completed"
+        analyzer = _MockPr22CorrectionAnalyzer()
+        called_counter = [0]
+        orig_analyze = analyzer.analyze_job
+        def _counted(job):
+            called_counter[0] += 1
+            return orig_analyze(job)
+        analyzer.analyze_job = _counted  # type: ignore[method-assign]
+        assert process_one_job(sf, storage=st, analyzer=analyzer, settings=seeded_pg) == "completed"
+        assert called_counter[0] == 1
     finally:
         eng.dispose()
 
