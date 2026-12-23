@@ -1,0 +1,33 @@
+{
+  "finding": {
+    "finding_id": "fnd_demo_b3_corr_01",
+    "job_id": "job_demo_b3_corr_01",
+    "audit_id": "aud_demo_b3_01",
+    "rule_id": "rule_demo_display_org",
+    "submission_id": "sub_demo_b3_02",
+    "submission_version": 2,
+    "job_purpose": "correction_comparison",
+    "proof_id": "proof_demo_b3_01",
+    "evidence_ids": [
+      "ev_demo_b3_after_01"
+    ],
+    "processing_status": "completed",
+    "proposed_outcome": "pass",
+    "observation": "Corrective proof shows shipping cartons removed and the product display bay aisle completely clear.",
+    "bounding_regions": [],
+    "quality_warnings": [],
+    "advisory_only": true,
+    "model_name": "gemini-4-hydrogen",
+    "prompt_version": "b3-v1.0",
+    "completed_at": "2026-12-23T06:00:00Z"
+  },
+  "error_code": null,
+  "retryable": false,
+  "latency_ms": 38,
+  "token_usage": {
+    "input_token_count": 480,
+    "output_token_count": 45,
+    "total_token_count": 525,
+    "cost_usd": null
+  }
+}

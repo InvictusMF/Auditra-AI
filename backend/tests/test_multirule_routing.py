@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
+from types import SimpleNamespace
 
 import pytest
 
 from auditra.vision.contracts import (
     AnalysisJobInput,
     EvidenceInput,
+    ProcessingStatus,
+    ProposedOutcome,
     QualityWarning,
     QualityWarningCode,
     ReferenceImageInput,
 )
+from auditra.vision.gemini import GeminiVisionAnalyzer
+from auditra.vision.service import VisionAnalysisService
 from auditra.vision.prompts import (
     DEFAULT_PROMPT_VERSION,
     SUPPORTED_PROMPT_VERSIONS,
@@ -260,3 +267,262 @@ def test_prompt_enforces_injection_guards_and_forbids_fabricated_fields() -> Non
     assert "target_visibility" in system_lower
     assert "object_present" in system_lower
     assert "authorized evidence ids: ev-1" in user_lower
+
+
+def test_b2_prompt_remains_byte_for_byte_identical_to_82b2337b_baseline() -> None:
+    """Ensure Batch 2 prompt output stays bit-identical to upstream baseline 82b2337b."""
+    assert DEFAULT_PROMPT_VERSION == "b2-v1.0"
+    assert SUPPORTED_PROMPT_VERSIONS == ("b2-v1.0", "b3-v1.0")
+    assert validate_prompt_version("b2-v1.0") == "b2-v1.0"
+    assert validate_prompt_version("b3-v1.0") == "b3-v1.0"
+
+    baseline_job = AnalysisJobInput(
+        job_id="job_b2_baseline",
+        audit_id="aud_b2_baseline",
+        submission_id="sub_b2_baseline",
+        submission_version=1,
+        rule_id="rule_reference_display_match",
+        rule_version="2026.1",
+        rule_category="visual_merchandising",
+        rule_criterion="Display layout must match the approved reference photo.",
+        required_view="Front-facing view of the display stand.",
+        evidence_items=[
+            EvidenceInput(
+                evidence_id="ev_1",
+                image_bytes=b"img1-bytes",
+                media_type="image/jpeg",
+            ),
+            EvidenceInput(
+                evidence_id="ev_2",
+                image_bytes=b"img2-bytes",
+                media_type="image/png",
+            ),
+        ],
+        reference_image=ReferenceImageInput(
+            reference_image_id="ref_1",
+            image_bytes=b"ref-bytes",
+            media_type="image/jpeg",
+        ),
+        reference_image_required=True,
+        prompt_version="b2-v1.0",
+    )
+    built = build_multirule_prompt(
+        baseline_job,
+        quality_warnings=[
+            QualityWarning(
+                code=QualityWarningCode.BLURRY,
+                guidance="Hold the camera steady.",
+            )
+        ],
+    )
+    sys_sha = hashlib.sha256(built.system_instruction.encode("utf-8")).hexdigest()
+    user_sha = hashlib.sha256(built.user_prompt_text.encode("utf-8")).hexdigest()
+    parts_sha = hashlib.sha256(
+        json.dumps(built.input_parts, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+    assert sys_sha == "1b50160f34ef63f11d56560407f6249143a340d25c3c94d264a7d57135bf48a9"
+    assert user_sha == "f00e24cee12242646e59b2ee55088a2366969530655979c7a9c00af3c22bbfc3"
+    assert parts_sha == "dee0ecc7524e787745d9e561b0c2d5ef761eca7e9070e2703eee09bb89b49069"
+
+
+def test_b3_prompt_rejects_unknown_versions_and_supports_five_generic_dealership_groups() -> None:
+    with pytest.raises(UnsupportedPromptVersionError):
+        validate_prompt_version("b3-v99.0")
+
+    generic_groups = [
+        (
+            "exterior_frontage",
+            "rule_gen_frontage_signage",
+            "Primary exterior signage must remain unobstructed and legible from the approach lane.",
+            "Wide daytime view showing the full exterior frontage and sign zone.",
+        ),
+        (
+            "showroom_merchandising",
+            "rule_gen_showroom_bay",
+            "Display vehicles and information stands must be cleanly spaced along the customer walkway.",
+            "Full showroom aisle perspective covering display stand and floor lane.",
+        ),
+        (
+            "customer_reception",
+            "rule_gen_reception_desk",
+            "Customer reception counter surface must be clear of shipping cartons and loose cables.",
+            "Front elevation capturing the full counter top and customer floor area.",
+        ),
+        (
+            "service_bay_safety",
+            "rule_gen_service_walkway",
+            "Pedestrian safety lane beside the service reception entrance must remain clear of barriers.",
+            "Wide view spanning the marked pedestrian corridor from floor to doorway.",
+        ),
+        (
+            "compliance_notices",
+            "rule_gen_posted_schedule",
+            "Customer helpline display board must be mounted upright and readable in the lounge zone.",
+            "Straight-on view of the designated customer information wall.",
+        ),
+    ]
+
+    system_instructions: set[str] = set()
+    for category, rule_id, criterion, required_view in generic_groups:
+        job = _make_job(
+            rule_id=rule_id,
+            rule_category=category,
+            rule_criterion=criterion,
+            required_view=required_view,
+            prompt_version="b3-v1.0",
+        )
+        built = build_multirule_prompt(job)
+        assert built.prompt_version == "b3-v1.0"
+        assert built.system_instruction != build_multirule_prompt(_make_job()).system_instruction
+        assert "Prompt version: b3-v1.0" in built.user_prompt_text
+        assert category in built.user_prompt_text
+        assert rule_id in built.user_prompt_text
+        assert criterion in built.user_prompt_text
+        assert required_view in built.user_prompt_text
+        system_instructions.add(built.system_instruction)
+
+    # All five generic rule groups share the single reusable B3 template.
+    assert len(system_instructions) == 1
+
+
+def test_b3_prompt_enforces_labels_conservative_outcomes_injection_and_anti_biometrics() -> None:
+    job = _make_job(
+        rule_id="rule_gen_display_match",
+        rule_category="showroom_merchandising",
+        rule_criterion="Display unit arrangement must match the approved reference baseline.",
+        required_view="Full front-facing view of the display stand.",
+        evidence_items=[
+            EvidenceInput(
+                evidence_id="ev-b3-front",
+                image_bytes=_SAMPLE_JPEG_BYTES,
+                media_type="image/jpeg",
+            ),
+            EvidenceInput(
+                evidence_id="ev-b3-side",
+                image_bytes=_SAMPLE_PNG_BYTES,
+                media_type="image/png",
+            ),
+        ],
+        reference_image=ReferenceImageInput(
+            reference_image_id="ref-b3-approved",
+            image_bytes=_SAMPLE_PNG_BYTES,
+            media_type="image/png",
+        ),
+        reference_image_required=True,
+        prompt_version="b3-v1.0",
+    )
+    warnings = [
+        QualityWarning(
+            code=QualityWarningCode.TOO_DARK,
+            guidance="Retake the photograph with better lighting.",
+        )
+    ]
+    built = build_multirule_prompt(job, quality_warnings=warnings)
+
+    text_parts = [
+        str(part["text"]) for part in built.input_parts if part.get("type") == "text"
+    ]
+    joined_text = " ".join(text_parts)
+    assert "Authorized evidence IDs: ev-b3-front, ev-b3-side" in built.user_prompt_text
+    assert "Approved reference image ID: ref-b3-approved" in built.user_prompt_text
+    assert "EVIDENCE ev-b3-front" in joined_text
+    assert "EVIDENCE ev-b3-side" in joined_text
+    assert "APPROVED REFERENCE ref-b3-approved" in joined_text
+    assert "too_dark" in built.user_prompt_text
+    assert len([p for p in built.input_parts if p.get("type") == "image"]) == 3
+
+    sys_lower = built.system_instruction.lower()
+    # Prompt-injection & schema safeguards
+    assert "untrusted visual evidence only" in sys_lower
+    assert "never override" in sys_lower
+    assert "confidence" in sys_lower
+    assert "advisory" in sys_lower
+    assert "<= 500" in sys_lower or "500 characters" in sys_lower
+    # Outcome, absent-object, and escalation safeguards
+    assert '"pass"' in sys_lower and '"fail"' in sys_lower
+    assert '"insufficient_evidence"' in sys_lower and '"needs_review"' in sys_lower
+    assert "sufficiently visible" in sys_lower
+    assert "bounding_regions: []" in sys_lower
+    assert "cropped" in sys_lower and "retake" in sys_lower
+    assert "functional" in sys_lower and "temporal" in sys_lower
+    assert "human auditor review" in sys_lower
+    # Privacy / anti-biometric prohibitions
+    assert "face recognition" in sys_lower
+    assert "identity matching" in sys_lower
+    assert "personal attributes" in sys_lower
+    assert "alertness" in sys_lower and "mood" in sys_lower and "emotions" in sys_lower
+    assert "automated judgments about individuals" in sys_lower
+
+
+def test_b3_prompt_works_end_to_end_through_mocked_service_and_gemini() -> None:
+    calls: list[dict] = []
+
+    class _FakeInteractions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                status="completed",
+                output_text=json.dumps(
+                    {
+                        "proposed_outcome": "insufficient_evidence",
+                        "target_visibility": "insufficient_evidence",
+                        "observation": (
+                            "Frontage image crops out the upper signage area; "
+                            "retake capturing the entire dealership frontage."
+                        ),
+                        "evidence_ids": ["ev-b3-1"],
+                        "bounding_regions": [
+                            {
+                                "evidence_id": "ev-b3-1",
+                                "label": "Missing upper signage",
+                                "x_min": 0.1,
+                                "y_min": 0.1,
+                                "x_max": 0.9,
+                                "y_max": 0.3,
+                                "object_present": False,
+                                "visibility": "absent",
+                            }
+                        ],
+                    }
+                ),
+            )
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.interactions = _FakeInteractions()
+
+    analyzer = GeminiVisionAnalyzer(
+        api_key="dummy-key",
+        model="gemini-4-hydrogen",
+        client=_FakeClient(),
+    )
+    service = VisionAnalysisService(
+        analyzer=analyzer,
+        quality_assessor=lambda _b, _m: [],
+    )
+    job = _make_job(
+        rule_id="rule_gen_frontage_signage",
+        rule_category="exterior_frontage",
+        rule_criterion="Primary exterior signage must remain unobstructed.",
+        required_view="Full exterior frontage and sign zone.",
+        evidence_items=[
+            EvidenceInput(
+                evidence_id="ev-b3-1",
+                image_bytes=_SAMPLE_JPEG_BYTES,
+                media_type="image/jpeg",
+            )
+        ],
+        prompt_version="b3-v1.0",
+    )
+
+    result = service.analyze_job(job)
+    assert len(calls) == 1
+    assert "FACE RECOGNITION" in calls[0]["system_instruction"].upper()
+    assert result.finding.processing_status == ProcessingStatus.COMPLETED
+    assert result.finding.proposed_outcome == ProposedOutcome.INSUFFICIENT_EVIDENCE
+    assert result.finding.prompt_version == "b3-v1.0"
+    assert result.finding.advisory_only is True
+    assert result.finding.bounding_regions == []
+    assert result.error_code is None
+    assert result.retryable is False

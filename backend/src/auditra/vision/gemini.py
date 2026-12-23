@@ -26,12 +26,14 @@ from auditra.vision.contracts import (
     AnalysisJobResult,
     AnalysisRequest,
     BoundingRegion,
+    JobPurpose,
     ProcessingStatus,
     ProposedFinding,
     ProposedFindingV2,
     ProposedOutcome,
     QualityWarning,
     TokenUsage,
+    VerificationMode,
 )
 from auditra.vision.prompts import (
     UnsupportedPromptVersionError,
@@ -883,6 +885,8 @@ class GeminiVisionAnalyzer:
             rule_id=job.rule_id,
             submission_id=job.submission_id,
             submission_version=job.submission_version,
+            job_purpose=job.job_purpose,
+            proof_id=job.proof_id,
             evidence_ids=(
                 evidence_ids
                 if evidence_ids is not None
@@ -1139,6 +1143,23 @@ class GeminiVisionAnalyzer:
             else self._model
         )
 
+        if job.verification_mode == VerificationMode.MANUAL_ONLY:
+            return self._build_v2_result(
+                job,
+                processing_status=ProcessingStatus.COMPLETED,
+                proposed_outcome=ProposedOutcome.NEEDS_REVIEW,
+                observation="Rule requires manual auditor verification; visual AI skipped.",
+                fallback_observation="Rule requires manual auditor verification; visual AI skipped.",
+                evidence_ids=[item.evidence_id for item in job.evidence_items],
+                bounding_regions=[],
+                quality_warnings=quality_warnings,
+                model_name=None,
+                error_code=None,
+                retryable=False,
+                started_at=started_at,
+                token_usage=None,
+            )
+
         rule_error = validate_job_rule_inputs(job)
         if rule_error == "missing_reference_image":
             return self._build_v2_result(
@@ -1158,6 +1179,32 @@ class GeminiVisionAnalyzer:
             )
 
         if not job.evidence_items:
+            if job.job_purpose == JobPurpose.CORRECTION_COMPARISON:
+                observation = (
+                    "No corrective proof photographs were provided for AFTER comparison. "
+                    "Submit a new corrective proof photograph; an approved reference image "
+                    "cannot substitute for corrective proof."
+                    if job.reference_image is not None
+                    else (
+                        "No corrective proof photographs were provided for AFTER comparison. "
+                        "Retake and submit a current corrective proof photograph matching the required view."
+                    )
+                )
+                return self._build_v2_result(
+                    job,
+                    processing_status=ProcessingStatus.COMPLETED,
+                    proposed_outcome=ProposedOutcome.INSUFFICIENT_EVIDENCE,
+                    observation=observation,
+                    fallback_observation="Missing corrective proof photograph.",
+                    evidence_ids=[],
+                    bounding_regions=[],
+                    quality_warnings=quality_warnings,
+                    model_name=None,
+                    error_code=None,
+                    retryable=False,
+                    started_at=started_at,
+                    token_usage=None,
+                )
             return self._build_v2_result(
                 job,
                 processing_status=ProcessingStatus.COMPLETED,

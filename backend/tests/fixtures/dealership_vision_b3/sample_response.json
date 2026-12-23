@@ -1,0 +1,42 @@
+{
+  "finding": {
+    "finding_id": "fnd_demo_b3_02",
+    "job_id": "job_demo_b3_02",
+    "audit_id": "aud_demo_b3_01",
+    "rule_id": "rule_demo_display_org",
+    "submission_id": "sub_demo_b3_01",
+    "submission_version": 1,
+    "job_purpose": "initial_review",
+    "proof_id": null,
+    "evidence_ids": [
+      "ev_b3_02_bay"
+    ],
+    "processing_status": "completed",
+    "proposed_outcome": "fail",
+    "observation": "Stacked shipping cartons obstruct the base of the product display stand.",
+    "bounding_regions": [
+      {
+        "evidence_id": "ev_b3_02_bay",
+        "label": "Stacked shipping cartons",
+        "x_min": 0.15,
+        "y_min": 0.45,
+        "x_max": 0.55,
+        "y_max": 0.9
+      }
+    ],
+    "quality_warnings": [],
+    "advisory_only": true,
+    "model_name": "gemini-4-hydrogen",
+    "prompt_version": "b3-v1.0",
+    "completed_at": "2026-12-22T10:00:00Z"
+  },
+  "error_code": null,
+  "retryable": false,
+  "latency_ms": 42,
+  "token_usage": {
+    "input_token_count": 320,
+    "output_token_count": 64,
+    "total_token_count": 384,
+    "cost_usd": null
+  }
+}

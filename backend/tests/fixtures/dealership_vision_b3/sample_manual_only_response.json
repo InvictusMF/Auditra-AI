@@ -1,0 +1,28 @@
+{
+  "finding": {
+    "finding_id": "fnd_demo_b3_manual_01",
+    "job_id": "job_demo_b3_manual_01",
+    "audit_id": "aud_demo_b3_01",
+    "rule_id": "rule_demo_ops_manual",
+    "submission_id": "sub_demo_b3_01",
+    "submission_version": 1,
+    "job_purpose": "initial_review",
+    "proof_id": null,
+    "evidence_ids": [
+      "ev_demo_b3_manual_01"
+    ],
+    "processing_status": "completed",
+    "proposed_outcome": "needs_review",
+    "observation": "Rule requires manual auditor verification; visual AI skipped.",
+    "bounding_regions": [],
+    "quality_warnings": [],
+    "advisory_only": true,
+    "model_name": null,
+    "prompt_version": "b3-v1.0",
+    "completed_at": "2026-12-23T06:00:00Z"
+  },
+  "error_code": null,
+  "retryable": false,
+  "latency_ms": 1,
+  "token_usage": null
+}

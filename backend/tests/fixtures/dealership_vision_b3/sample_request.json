@@ -1,0 +1,29 @@
+{
+  "_note": "Example AnalysisJobInput shape using current contracts.py fields. In Python, evidence_items[].image_bytes is populated with raw bytes loaded from private storage (or tests/fixtures/dealership_vision_b3/images/clear_sharp.jpg).",
+  "job_id": "job_demo_b3_02",
+  "audit_id": "aud_demo_b3_01",
+  "submission_id": "sub_demo_b3_01",
+  "submission_version": 1,
+  "rule_id": "rule_demo_display_org",
+  "rule_version": "1.0.0",
+  "rule_category": "product_and_merchandising_display",
+  "rule_criterion": "Showroom product display stand must keep demo units upright and aisle clear of cartons.",
+  "required_view": "Wide front view of the full product display bay and surrounding floor.",
+  "na_eligible": false,
+  "job_purpose": "initial_review",
+  "verification_mode": "visual_only",
+  "proof_id": null,
+  "approved_instruction": null,
+  "original_evidence_items": [],
+  "evidence_items": [
+    {
+      "evidence_id": "ev_b3_02_bay",
+      "media_type": "image/jpeg",
+      "image_bytes_source": "images/clear_sharp.jpg"
+    }
+  ],
+  "reference_image": null,
+  "reference_image_required": false,
+  "prompt_version": "b3-v1.0",
+  "model_name": "gemini-4-hydrogen"
+}
