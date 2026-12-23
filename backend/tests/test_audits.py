@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi.testclient import TestClient
 
 from auditra.api.dependencies import get_current_user_id
@@ -12,10 +14,16 @@ from auditra.seed import (
     CANONICAL_DEALER_USER_ID,
     CANONICAL_RULE_ID,
 )
+from auditra.services import audit_lifecycle
 from tests.pg_helpers import make_image_bytes
 
 
-def test_dealer_and_auditor_retrieve_seeded_audit_matching_contract(seeded_pg) -> None:
+def test_dealer_and_auditor_retrieve_seeded_audit_matching_contract(seeded_pg, monkeypatch) -> None:
+    monkeypatch.setattr(
+        audit_lifecycle,
+        "utc_now",
+        lambda: datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc),
+    )
     app = create_app(seeded_pg)
     for user_id in (CANONICAL_DEALER_USER_ID, CANONICAL_AUDITOR_USER_ID):
         app.dependency_overrides[get_current_user_id] = lambda uid=user_id: uid
@@ -119,3 +127,19 @@ def test_unknown_audit_and_unknown_rule_return_404(seeded_pg) -> None:
         ).status_code
         == 404
     )
+
+
+def test_audit_is_overdue_boundary_clock(seeded_pg, monkeypatch) -> None:
+    app = create_app(seeded_pg)
+    app.dependency_overrides[get_current_user_id] = lambda: CANONICAL_DEALER_USER_ID
+    client = TestClient(app)
+
+    for fake_now, expected in (
+        (datetime(2026, 12, 18, 17, 59, 59, tzinfo=timezone.utc), False),
+        (datetime(2026, 12, 18, 18, 0, 0, tzinfo=timezone.utc), False),
+        (datetime(2026, 12, 18, 18, 0, 1, tzinfo=timezone.utc), True),
+    ):
+        monkeypatch.setattr(audit_lifecycle, "utc_now", lambda dt=fake_now: dt)
+        resp = client.get(f"/api/v1/audits/{CANONICAL_AUDIT_ID}")
+        assert resp.status_code == 200
+        assert resp.json()["is_overdue"] is expected

@@ -16,7 +16,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from auditra.config import Settings
 
-_SAFE_STORAGE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+\.(jpg|png|webp)$")
+_SAFE_STORAGE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+\.(jpg|png|webp|pdf)$")
 _MKDIR_LOCK = threading.Lock()
 
 
@@ -303,6 +303,29 @@ class S3CompatibleEvidenceStorage:
             self._client.delete_object(Bucket=self.bucket, Key=object_key)
         except (StorageError, ClientError, BotoCoreError):
             pass
+
+    def create_presigned_put_url(
+        self,
+        storage_key: str,
+        *,
+        content_type: str,
+        expires_in_seconds: int = 900,
+    ) -> tuple[str, dict[str, str]]:
+        """Generate a short-lived presigned S3 PUT URL for direct private staging uploads."""
+        object_key = self._object_key(storage_key)
+        try:
+            url = self._client.generate_presigned_url(
+                ClientMethod="put_object",
+                Params={
+                    "Bucket": self.bucket,
+                    "Key": object_key,
+                    "ContentType": content_type,
+                },
+                ExpiresIn=expires_in_seconds,
+            )
+        except (ClientError, BotoCoreError) as exc:
+            raise StorageError("Failed to generate presigned staging upload URL.") from exc
+        return str(url), {"Content-Type": content_type}
 
 
 def build_storage_backend(settings: Settings) -> StorageBackend:

@@ -65,6 +65,10 @@ class Evidence(Base):
             "media_type IN ('image/jpeg', 'image/png', 'image/webp')",
             name="ck_evidence_media_type",
         ),
+        CheckConstraint(
+            "evidence_purpose IN ('submission', 'correction_proof')",
+            name="ck_evidence_purpose",
+        ),
         Index("ix_evidence_audit_rule_seq", "audit_id", "rule_id", "upload_sequence"),
     )
 
@@ -78,6 +82,22 @@ class Evidence(Base):
     sha256_hex: Mapped[str] = mapped_column(String(64), nullable=False)
     upload_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
     original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    evidence_purpose: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="submission", server_default="submission"
+    )
+    batch_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("upload_batches.batch_id", ondelete="SET NULL", use_alter=True), nullable=True
+    )
+    intent_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("upload_intents.intent_id", ondelete="SET NULL", use_alter=True), nullable=True
+    )
+    perceptual_hash_hex: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    exif_orientation: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    derived_privacy_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    privacy_redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    training_excluded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     quality_warnings: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB,
         nullable=False,

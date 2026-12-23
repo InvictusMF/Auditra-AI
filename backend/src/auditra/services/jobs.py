@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
+import random
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -17,12 +18,16 @@ from auditra.config import Settings
 from auditra.models import (
     AnalysisFinding,
     AnalysisJob,
+    Audit,
     AuditRule,
+    CorrectionProofAttempt,
+    CorrectiveTask,
     Evidence,
     ReferenceImage,
     Submission,
     SubmissionEvidence,
 )
+from auditra.services.privacy_pipeline import resolve_job_privacy_disposition
 from auditra.services.storage import StorageBackend, StorageError
 from auditra.services.vision_boundary import (
     MultiRuleJobAnalyzerProtocol,
@@ -57,7 +62,7 @@ JobAnalyzerFactory = Callable[[], MultiRuleJobAnalyzerProtocol]
 
 @dataclass(frozen=True, slots=True)
 class ClaimedBatch2Job:
-    """Snapshot of a claimed Batch 2 `analysis_jobs` row."""
+    """Snapshot of a claimed Batch 2/3 `analysis_jobs` row."""
 
     job_id: str
     submission_id: str
@@ -67,6 +72,10 @@ class ClaimedBatch2Job:
     claim_token: str
     attempt_count: int
     max_attempts: int
+    job_purpose: str = "initial_review"
+    verification_mode: str = "visual_only"
+    proof_id: str | None = None
+    privacy_disposition: str | None = None
 
 
 def _utc_now() -> datetime:
@@ -162,6 +171,10 @@ def claim_next_job(
             claim_token=claim_token,
             attempt_count=job.attempt_count,
             max_attempts=job.max_attempts,
+            job_purpose=getattr(job, "job_purpose", "initial_review"),
+            verification_mode=getattr(job, "verification_mode", "visual_only"),
+            proof_id=getattr(job, "proof_id", None),
+            privacy_disposition=getattr(job, "privacy_disposition", None),
         )
 
 
@@ -260,25 +273,70 @@ def _build_job_input(
             "Frozen audit rule snapshot is missing; manual review required.",
         )
 
-    manifest_rows = (
-        session.execute(
-            select(Evidence)
-            .join(
-                SubmissionEvidence,
-                and_(
-                    SubmissionEvidence.evidence_id == Evidence.evidence_id,
-                    SubmissionEvidence.audit_id == Evidence.audit_id,
-                ),
+    audit_row = session.get(Audit, claimed.audit_id)
+    is_v3 = audit_row is not None and audit_row.lifecycle_version == "v3"
+
+    orig_ev_rows: list[Evidence] = []
+    if claimed.job_purpose == "correction_comparison" and claimed.proof_id:
+        proof = session.get(CorrectionProofAttempt, claimed.proof_id)
+        if proof is None or not proof.evidence_ids:
+            raise _JobPreparationError(
+                "internal_error",
+                "Correction proof attempt or proof evidence is missing.",
             )
-            .where(
-                SubmissionEvidence.submission_id == claimed.submission_id,
-                SubmissionEvidence.rule_id == claimed.rule_id,
+        proof_eids = list(proof.evidence_ids)
+        manifest_rows = (
+            session.execute(
+                select(Evidence).where(
+                    Evidence.audit_id == claimed.audit_id,
+                    Evidence.rule_id == claimed.rule_id,
+                    Evidence.evidence_id.in_(proof_eids),
+                )
             )
-            .order_by(Evidence.upload_sequence.asc())
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
+        order_map = {eid: idx for idx, eid in enumerate(proof_eids)}
+        manifest_rows = sorted(manifest_rows, key=lambda e: order_map.get(e.evidence_id, 999))
+        orig_ev_rows = (
+            session.execute(
+                select(Evidence)
+                .join(
+                    SubmissionEvidence,
+                    and_(
+                        SubmissionEvidence.evidence_id == Evidence.evidence_id,
+                        SubmissionEvidence.audit_id == Evidence.audit_id,
+                    ),
+                )
+                .where(
+                    SubmissionEvidence.submission_id == claimed.submission_id,
+                    SubmissionEvidence.rule_id == claimed.rule_id,
+                )
+                .order_by(Evidence.upload_sequence.asc())
+            )
+            .scalars()
+            .all()
+        )
+    else:
+        manifest_rows = (
+            session.execute(
+                select(Evidence)
+                .join(
+                    SubmissionEvidence,
+                    and_(
+                        SubmissionEvidence.evidence_id == Evidence.evidence_id,
+                        SubmissionEvidence.audit_id == Evidence.audit_id,
+                    ),
+                )
+                .where(
+                    SubmissionEvidence.submission_id == claimed.submission_id,
+                    SubmissionEvidence.rule_id == claimed.rule_id,
+                )
+                .order_by(Evidence.upload_sequence.asc())
+            )
+            .scalars()
+            .all()
+        )
     if not manifest_rows:
         raise _JobPreparationError(
             "internal_error",
@@ -296,12 +354,16 @@ def _build_job_input(
         raw_bytes = storage.get_bytes(ev.storage_key, expected_sha256=ev.sha256_hex)
         if len(raw_bytes) != ev.byte_size:
             raise StorageError("Stored evidence byte size mismatch.")
-        media_type: AllowedMediaType = ev.media_type  # type: ignore[assignment]
+        dispatch_bytes = raw_bytes
+        dispatch_media: AllowedMediaType = ev.media_type  # type: ignore[assignment]
+        if is_v3 and ev.derived_privacy_key and storage.exists(ev.derived_privacy_key):
+            dispatch_bytes = storage.get_bytes(ev.derived_privacy_key)
+            dispatch_media = "image/jpeg"
         evidence_inputs.append(
             EvidenceInput(
                 evidence_id=ev.evidence_id,
-                image_bytes=raw_bytes,
-                media_type=media_type,
+                image_bytes=dispatch_bytes,
+                media_type=dispatch_media,
             )
         )
         for w in ev.quality_warnings or []:
@@ -340,6 +402,37 @@ def _build_job_input(
             "Rule requires an approved reference image for comparison, but none is attached.",
         )
 
+    extra_kwargs: dict[str, object] = {}
+    if "job_purpose" in getattr(AnalysisJobInput, "model_fields", {}):
+        extra_kwargs["job_purpose"] = claimed.job_purpose
+    if "verification_mode" in getattr(AnalysisJobInput, "model_fields", {}):
+        extra_kwargs["verification_mode"] = claimed.verification_mode
+    if claimed.job_purpose == "correction_comparison" and claimed.proof_id:
+        if "proof_id" in getattr(AnalysisJobInput, "model_fields", {}):
+            extra_kwargs["proof_id"] = claimed.proof_id
+        task_row = session.execute(
+            select(CorrectiveTask).where(
+                CorrectiveTask.audit_id == claimed.audit_id,
+                CorrectiveTask.rule_id == claimed.rule_id,
+            )
+        ).scalar_one_or_none()
+        if "approved_instruction" in getattr(AnalysisJobInput, "model_fields", {}):
+            extra_kwargs["approved_instruction"] = (
+                task_row.instruction if task_row else audit_rule.criterion_snapshot
+            )
+        if "original_evidence_items" in getattr(AnalysisJobInput, "model_fields", {}):
+            orig_inputs: list[EvidenceInput] = []
+            for oev in orig_ev_rows:
+                raw_o = storage.get_bytes(oev.storage_key, expected_sha256=oev.sha256_hex)
+                orig_inputs.append(
+                    EvidenceInput(
+                        evidence_id=oev.evidence_id,
+                        image_bytes=raw_o,
+                        media_type=oev.media_type,  # type: ignore[arg-type]
+                    )
+                )
+            extra_kwargs["original_evidence_items"] = orig_inputs
+
     try:
         job_input = AnalysisJobInput(
             job_id=claimed.job_id,
@@ -357,6 +450,7 @@ def _build_job_input(
             reference_image_required=audit_rule.reference_image_required_snapshot,
             prompt_version=settings.gemini_prompt_version,
             model_name=settings.gemini_model,
+            **extra_kwargs,
         )
     except ValidationError as exc:
         raise _JobPreparationError(
@@ -540,6 +634,8 @@ def execute_claimed_job(
     authorized_ev_ids: list[str] = []
     upload_warnings: list[dict[str, object]] = []
 
+    is_v3_or_privacy = False
+    priv_disp = "cleared"
     try:
         with session_factory() as read_session:
             job_input, authorized_ev_ids, upload_warnings = _build_job_input(
@@ -548,6 +644,17 @@ def execute_claimed_job(
                 storage=storage,
                 settings=settings,
             )
+            audit_row = read_session.get(Audit, claimed.audit_id)
+            is_v3_or_privacy = (
+                (audit_row is not None and audit_row.lifecycle_version == "v3")
+                or claimed.privacy_disposition is not None
+            )
+            if is_v3_or_privacy:
+                priv_disp = resolve_job_privacy_disposition(
+                    read_session,
+                    audit_id=claimed.audit_id,
+                    evidence_ids=authorized_ev_ids,
+                )
     except _JobPreparationError as exc:
         logger.warning(
             "Failed to prepare job %s (%s)",
@@ -587,6 +694,46 @@ def execute_claimed_job(
             error_code="invalid_image" if isinstance(exc, StorageError) else "internal_error",
             retryable=False,
             settings=settings,
+        )
+
+    if priv_disp != "cleared":
+        return _persist_fenced_result(
+            session_factory,
+            claimed=claimed,
+            status_val=ProcessingStatus.COMPLETED,
+            outcome=ProposedOutcome.NEEDS_REVIEW,
+            observation=(
+                f"Manual review required: external AI processing blocked by privacy policy ({priv_disp})."
+            ),
+            evidence_ids=authorized_ev_ids,
+            bounding_regions=[],
+            quality_warnings=upload_warnings,
+            model_name=settings.gemini_model,
+            prompt_version=settings.gemini_prompt_version,
+            provider_finding_id=None,
+            error_code=None,
+            retryable=False,
+            settings=settings,
+            privacy_disposition=priv_disp,
+        )
+
+    if is_v3_or_privacy and claimed.verification_mode == "manual_only":
+        return _persist_fenced_result(
+            session_factory,
+            claimed=claimed,
+            status_val=ProcessingStatus.COMPLETED,
+            outcome=ProposedOutcome.NEEDS_REVIEW,
+            observation="Manual verification required for manual_only rule.",
+            evidence_ids=authorized_ev_ids,
+            bounding_regions=[],
+            quality_warnings=upload_warnings,
+            model_name=settings.gemini_model,
+            prompt_version=settings.gemini_prompt_version,
+            provider_finding_id=None,
+            error_code=None,
+            retryable=False,
+            settings=settings,
+            privacy_disposition=priv_disp,
         )
 
     try:
@@ -663,6 +810,7 @@ def _persist_fenced_result(
     error_code: str | None,
     retryable: bool,
     settings: Settings,
+    privacy_disposition: str | None = None,
 ) -> str:
     """Persist retry scheduling or terminal finding only if `claim_token` still matches."""
     now = _utc_now()
@@ -671,7 +819,12 @@ def _persist_fenced_result(
     try:
         with session_factory() as session:
             if should_retry:
-                backoff_seconds = settings.worker_retry_backoff_seconds * claimed.attempt_count
+                if settings.worker_retry_backoff_seconds <= 0:
+                    backoff_seconds = 0.0
+                else:
+                    exp_base = settings.worker_retry_backoff_seconds * (2 ** max(0, claimed.attempt_count - 1))
+                    jitter = random.uniform(0.0, settings.worker_retry_backoff_seconds * 0.25)
+                    backoff_seconds = min(300.0, exp_base + jitter)
                 next_retry = now + timedelta(seconds=backoff_seconds)
                 res = session.execute(
                     update(AnalysisJob)
@@ -695,6 +848,17 @@ def _persist_fenced_result(
                 session.commit()
                 return "retry_scheduled"
 
+            update_vals: dict[str, object] = {
+                "status": status_val.value,
+                "claim_token": None,
+                "lease_expires_at": None,
+                "next_retry_at": None,
+                "error_code": error_code,
+                "retryable": False,
+                "completed_at": now,
+            }
+            if privacy_disposition is not None:
+                update_vals["privacy_disposition"] = privacy_disposition
             res = session.execute(
                 update(AnalysisJob)
                 .where(
@@ -702,15 +866,7 @@ def _persist_fenced_result(
                     AnalysisJob.status == ProcessingStatus.PROCESSING.value,
                     AnalysisJob.claim_token == claimed.claim_token,
                 )
-                .values(
-                    status=status_val.value,
-                    claim_token=None,
-                    lease_expires_at=None,
-                    next_retry_at=None,
-                    error_code=error_code,
-                    retryable=False,
-                    completed_at=now,
-                )
+                .values(**update_vals)
             )
             if res.rowcount != 1:
                 session.rollback()

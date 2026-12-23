@@ -12,8 +12,10 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     Query,
     Request,
+    Response,
     UploadFile,
     status,
 )
@@ -43,12 +45,24 @@ from auditra.models import (
     AuditRule,
     Checklist,
     Evidence,
+    FocusArea,
     NaRequest,
     Outlet,
+    ReferenceImage,
+    RequiredViewSlot,
     RetakeRequest,
     Submission,
     SubmissionEvidence,
+    SubmissionEvidenceLink,
+    UploadIntent,
 )
+from auditra.services.batch3_common import (
+    parse_strong_if_match,
+    set_etag_header,
+    verify_revision_precondition,
+)
+from auditra.services.notifications import emit_notification
+from auditra.services.privacy_pipeline import resolve_job_privacy_disposition
 from auditra.schemas.admin import PaginatedResponse
 from auditra.schemas.evidence import UploadedEvidenceResponse
 from auditra.schemas.review import (
@@ -463,6 +477,26 @@ def create_audit_assignment(
             "Audit due_at deadline must be in the future.",
         )
 
+    focus_areas_map = {
+        f.focus_area_id: f.title
+        for f in session.execute(
+            select(FocusArea).where(
+                FocusArea.checklist_id == checklist.checklist_id,
+                FocusArea.checklist_version == checklist.version,
+            )
+        ).scalars()
+    }
+    ref_ids = {cr.reference_image_id for cr in checklist.rules if cr.reference_image_id}
+    ref_sha_map: dict[str, str] = {}
+    if ref_ids:
+        for ref in session.execute(
+            select(ReferenceImage).where(ReferenceImage.reference_image_id.in_(ref_ids))
+        ).scalars():
+            ref_sha_map[ref.reference_image_id] = ref.sha256_hex
+
+    lifecycle_ver = payload.lifecycle_version or (
+        "v3" if checklist.source_kind == "imported" else "v2"
+    )
     audit_id = f"aud_{uuid4().hex[:12]}"
     audit = Audit(
         audit_id=audit_id,
@@ -473,6 +507,8 @@ def create_audit_assignment(
         assigned_auditor_user_id=auditor.user_id,
         assigned_auditor_display_name=auditor.full_name,
         status="assigned",
+        lifecycle_version=lifecycle_ver,
+        revision=1,
         due_at=due_at,
     )
     session.add(audit)
@@ -496,6 +532,11 @@ def create_audit_assignment(
                 reference_image_required_snapshot=cr.reference_image_required,
                 reference_image_id_snapshot=cr.reference_image_id,
                 display_order_snapshot=cr.display_order,
+                focus_area_title_snapshot=focus_areas_map.get(cr.focus_area_id) if cr.focus_area_id else None,
+                source_question_id_snapshot=cr.source_question_id,
+                verification_mode_snapshot=cr.verification_mode,
+                reference_sha256_snapshot=ref_sha_map.get(cr.reference_image_id) if cr.reference_image_id else None,
+                rule_fingerprint=cr.rule_fingerprint or "",
                 latest_evidence_id=None,
                 last_upload_sequence=0,
             )
@@ -832,7 +873,7 @@ def save_dealer_draft(
         if deduped:
             cleaned_map[rule_id] = deduped
 
-    if len(unique_evidence_ids) > settings.max_images_per_submission:
+    if locked_audit.lifecycle_version == "v2" and len(unique_evidence_ids) > settings.max_images_per_submission:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "SUBMISSION_IMAGE_LIMIT_EXCEEDED",
@@ -1135,13 +1176,16 @@ def upload_dealer_draft_evidence(
 def submit_dealer_audit(
     audit_id: str,
     payload: SubmitAuditRequest,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key_hdr: str | None = Header(default=None, alias="Idempotency-Key"),
     auth: AuthenticatedContext = Depends(require_csrf_and_origin),
     session: Session = Depends(get_db_session),
     settings: Settings = Depends(get_request_settings),
 ) -> SubmissionReceiptDto:
     """Atomically finalize a dealer draft or retake submission and enqueue durable analysis jobs."""
     _require_dealer_context(auth)
-    idem_key = payload.idempotency_key.strip()
+    idem_key = (idempotency_key_hdr or payload.idempotency_key or "").strip()
     if not idem_key:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1186,11 +1230,36 @@ def submit_dealer_audit(
             .scalars()
             .all()
         )
+        response.headers["X-Idempotent-Replay"] = "true"
+        set_etag_header(response, locked_audit.revision)
         return build_submission_receipt_dto(
             existing_idem,
             job_ids=list(jobs),
             processing_status="pending" if jobs else "completed",
         )
+
+    if locked_audit.lifecycle_version == "v3":
+        expected_rev = parse_strong_if_match(if_match)
+        verify_revision_precondition(expected_rev, locked_audit.revision, resource="audit")
+        now_check = datetime.now(timezone.utc)
+        open_intents = (
+            session.execute(
+                select(UploadIntent).where(
+                    UploadIntent.audit_id == audit_id,
+                    UploadIntent.status == "issued",
+                    UploadIntent.expires_at > now_check,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if open_intents:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "OPEN_UPLOAD_INTENTS_REMAIN",
+                "All open upload intents must be finalized or expired before submission.",
+                details={"open_intent_ids": [i.intent_id for i in open_intents]},
+            )
 
     if payload.submission_type == "initial" and locked_audit.status not in {
         "assigned",
@@ -1221,6 +1290,18 @@ def submit_dealer_audit(
         for rid, eids in (draft.rule_evidence_map or {}).items()
         if isinstance(eids, list)
     }
+    links_for_draft = (
+        session.execute(
+            select(SubmissionEvidenceLink).where(SubmissionEvidenceLink.submission_id == draft.submission_id)
+        )
+        .scalars()
+        .all()
+    )
+    for lk in links_for_draft:
+        ev_map.setdefault(lk.rule_id, [])
+        if lk.evidence_id not in ev_map[lk.rule_id]:
+            ev_map[lk.rule_id].append(lk.evidence_id)
+
     na_by_rule = {
         nr.rule_id: nr
         for nr in session.execute(
@@ -1254,7 +1335,7 @@ def submit_dealer_audit(
     all_unique_eids: set[str] = set()
     for eids in ev_map.values():
         all_unique_eids.update(eids)
-    if len(all_unique_eids) > settings.max_images_per_submission:
+    if locked_audit.lifecycle_version == "v2" and len(all_unique_eids) > settings.max_images_per_submission:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "SUBMISSION_IMAGE_LIMIT_EXCEEDED",
@@ -1279,19 +1360,40 @@ def submit_dealer_audit(
             )
 
     rule_lookup = {r.rule_id: r for r in audit.audit_rules}
+    linked_slots_by_rule: dict[str, set[str]] = {}
+    for lk in links_for_draft:
+        linked_slots_by_rule.setdefault(lk.rule_id, set()).add(lk.view_slot_id)
+
+    req_slots_by_rule: dict[str, set[str]] = {}
+    if locked_audit.lifecycle_version == "v3":
+        for sl in session.execute(
+            select(RequiredViewSlot).where(
+                RequiredViewSlot.checklist_id == locked_audit.checklist_id,
+                RequiredViewSlot.checklist_version == locked_audit.checklist_version,
+                RequiredViewSlot.required_count >= 1,
+            )
+        ).scalars():
+            req_slots_by_rule.setdefault(sl.rule_id, set()).add(sl.view_slot_id)
+
     missing_rules: list[str] = []
     for rid in sorted(required_rule_ids):
         has_ev = bool(ev_map.get(rid))
         na_req = na_by_rule.get(rid)
         has_valid_na = na_req is not None and rule_lookup[rid].na_eligible_snapshot and na_req.status != "rejected"
-        if not has_ev and not has_valid_na:
+        if has_valid_na:
+            continue
+        if not has_ev:
+            missing_rules.append(rid)
+            continue
+        req_slots = req_slots_by_rule.get(rid, set())
+        if req_slots and not req_slots.issubset(linked_slots_by_rule.get(rid, set())):
             missing_rules.append(rid)
 
     if missing_rules:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "SUBMISSION_INCOMPLETE",
-            f"Missing required evidence or N/A justification for rules: {', '.join(missing_rules)}.",
+            f"Missing required evidence, view slots, or N/A justification for rules: {', '.join(missing_rules)}.",
         )
 
     now = datetime.now(timezone.utc)
@@ -1308,6 +1410,7 @@ def submit_dealer_audit(
         else {r.rule_id for r in audit.audit_rules}
     )
 
+    job_purpose = "retake_review" if payload.submission_type == "retake" else "initial_review"
     for rid in sorted(rules_for_manifest):
         eids = ev_map.get(rid, [])
         na_req = na_by_rule.get(rid)
@@ -1321,6 +1424,12 @@ def submit_dealer_audit(
                         audit_id=audit_id,
                     )
                 )
+            ver_mode = rule_lookup[rid].verification_mode_snapshot if rid in rule_lookup else "visual_only"
+            priv_disp = (
+                resolve_job_privacy_disposition(session, audit_id=audit_id, evidence_ids=eids)
+                if locked_audit.lifecycle_version == "v3"
+                else None
+            )
             job_id = f"job_{uuid4().hex[:16]}"
             session.add(
                 AnalysisJob(
@@ -1329,6 +1438,9 @@ def submit_dealer_audit(
                     submission_version=draft.submission_version,
                     audit_id=audit_id,
                     rule_id=rid,
+                    job_purpose=job_purpose,
+                    verification_mode=ver_mode,
+                    privacy_disposition=priv_disp,
                     status=ProcessingStatus.PENDING.value,
                     attempt_count=0,
                     max_attempts=settings.worker_max_attempts,
@@ -1347,6 +1459,21 @@ def submit_dealer_audit(
     else:
         transition_audit_status(locked_audit, "submitted")
     locked_audit.submitted_at = now
+    locked_audit.revision += 1
+
+    if locked_audit.lifecycle_version == "v3":
+        emit_notification(
+            session,
+            recipient_user_id=locked_audit.assigned_auditor_user_id,
+            company_id=locked_audit.company_id,
+            audit_id=audit_id,
+            event_type="submission_ready_for_review",
+            priority="high",
+            title=f"Submission v{draft.submission_version} Ready for Review",
+            body=f"Dealer submitted package v{draft.submission_version} for audit {audit_id}.",
+            dedupe_key=f"sub:{draft.submission_id}:auditor_ready",
+            created_at=now,
+        )
 
     record_audit_event(
         session,
@@ -1376,6 +1503,7 @@ def submit_dealer_audit(
             "Concurrent submission conflict detected.",
         ) from exc
 
+    set_etag_header(response, locked_audit.revision)
     return build_submission_receipt_dto(
         draft,
         job_ids=job_ids,

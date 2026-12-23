@@ -95,6 +95,12 @@ def truncate_all_tables(engine: Engine) -> None:
         conn.execute(
             text(
                 "TRUNCATE TABLE "
+                "idempotency_records, report_snapshots, notifications, outlet_rule_streaks, "
+                "proof_verification_decisions, correction_proof_attempts, corrective_tasks, "
+                "audit_baseline_items, audit_baselines, training_export_exclusions, "
+                "evidence_derivations, privacy_consents, reuse_candidates, "
+                "submission_evidence_links, upload_intents, upload_batches, "
+                "required_view_slots, focus_areas, checklist_groups, "
                 "audit_events, retake_requests, human_review_decisions, "
                 "analysis_findings, analysis_jobs, na_requests, "
                 "submission_evidence, submissions, evidence, audit_rules, audits, "
