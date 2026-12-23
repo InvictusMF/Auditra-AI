@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/submission-receipt.schema.json",
+  "title": "SubmissionReceiptV3Dto",
+  "type": "object",
+  "required": [
+    "submission_id",
+    "audit_id",
+    "submission_version",
+    "submission_type",
+    "status",
+    "total_evidence_count",
+    "batch_ids",
+    "analysis_job_ids",
+    "submitted_at"
+  ],
+  "properties": {
+    "submission_id": { "type": "string", "minLength": 1 },
+    "audit_id": { "type": "string", "minLength": 1 },
+    "submission_version": { "type": "integer", "minimum": 1 },
+    "submission_type": { "type": "string", "enum": ["initial", "retake"] },
+    "status": { "type": "string", "enum": ["submitted"] },
+    "total_evidence_count": { "type": "integer", "minimum": 0 },
+    "batch_ids": { "type": "array", "items": { "type": "string" } },
+    "analysis_job_ids": { "type": "array", "items": { "type": "string" } },
+    "submitted_at": { "type": "string", "format": "date-time" }
+  }
+}

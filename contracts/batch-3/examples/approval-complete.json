@@ -1,0 +1,49 @@
+{
+  "response_category": "complete",
+  "audit_id": "aud_demo_01",
+  "revision": 8,
+  "status": "correction_open",
+  "baseline_id": "base_demo_01",
+  "approved_by": "usr_auditor_01",
+  "approved_at": "2026-12-23T08:00:00Z",
+  "total_scorable_weight_t": 100,
+  "passed_weight_p": 65,
+  "failed_weight_f": 35,
+  "original_score": 65.0,
+  "current_score": 65.0,
+  "grade": "Needs improvement",
+  "unresolved_critical_count": 1,
+  "has_unresolved_critical_risk": true,
+  "tasks": [
+    {
+      "task_id": "task_sign",
+      "audit_id": "aud_demo_01",
+      "rule_id": "r_sign",
+      "status": "open",
+      "weight": 20,
+      "severity": "critical",
+      "owner_user_id": "usr_dealer_01",
+      "instruction": "Remove temporary banner obstructing the primary frontage signage.",
+      "proof_requirement": "Submit daytime wide frontage photograph with complete sign unobstructed.",
+      "due_at": "2026-12-30T18:00:00Z",
+      "is_overdue": false,
+      "verified_credit_granted": false,
+      "latest_proof": null
+    },
+    {
+      "task_id": "task_labels",
+      "audit_id": "aud_demo_01",
+      "rule_id": "r_labels",
+      "status": "open",
+      "weight": 15,
+      "severity": "major",
+      "owner_user_id": "usr_dealer_01",
+      "instruction": "Replace faded safety signage labels in customer lounge bay.",
+      "proof_requirement": "Submit clear front-facing photo of newly affixed labels.",
+      "due_at": "2026-12-30T18:00:00Z",
+      "is_overdue": false,
+      "verified_credit_granted": false,
+      "latest_proof": null
+    }
+  ]
+}

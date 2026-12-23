@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/notifications.schema.json",
+  "title": "NotificationsInboxResponse",
+  "type": "object",
+  "required": ["items", "total", "page", "page_size", "total_pages", "unread_count"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["notification_id", "event_type", "title", "message", "deep_link", "created_at", "read_at"],
+        "properties": {
+          "notification_id": { "type": "string" },
+          "event_type": { "type": "string" },
+          "title": { "type": "string" },
+          "message": { "type": "string" },
+          "deep_link": { "type": "string" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "read_at": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "total": { "type": "integer", "minimum": 0 },
+    "page": { "type": "integer", "minimum": 1 },
+    "page_size": { "type": "integer", "minimum": 1 },
+    "total_pages": { "type": "integer", "minimum": 0 },
+    "unread_count": { "type": "integer", "minimum": 0 }
+  }
+}

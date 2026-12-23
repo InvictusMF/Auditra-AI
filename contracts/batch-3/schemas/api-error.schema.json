@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/api-error.schema.json",
+  "title": "Batch3ApiError",
+  "type": "object",
+  "required": ["error", "detail"],
+  "additionalProperties": false,
+  "properties": {
+    "error": {
+      "type": "object",
+      "required": ["code", "message", "details", "request_id"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 },
+        "details": { "type": ["object", "array", "null"] },
+        "request_id": { "type": ["string", "null"] }
+      }
+    },
+    "detail": { "type": "string", "minLength": 1 }
+  }
+}

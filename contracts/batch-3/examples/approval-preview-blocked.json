@@ -1,0 +1,18 @@
+{
+  "response_category": "blocked",
+  "audit_id": "aud_demo_01",
+  "revision": 6,
+  "can_approve": false,
+  "unscorable": false,
+  "blockers": [
+    "Rule 'r_sign' (weight 20) does not have a terminal human auditor decision."
+  ],
+  "total_scorable_weight_t": 100,
+  "passed_weight_p": 65,
+  "failed_weight_f": 15,
+  "pending_weight": 20,
+  "coverage_percent": 80.0,
+  "projected_original_score": null,
+  "projected_grade": null,
+  "required_task_rule_ids": ["r_labels"]
+}

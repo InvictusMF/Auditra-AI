@@ -1,0 +1,11 @@
+{
+  "audit_id": "aud_demo_01",
+  "original_score": 65.0,
+  "current_score": 65.0,
+  "simulated_score": 85.0,
+  "simulated_grade": "Good",
+  "grade_policy_note": "Project policy assumption pending company approval.",
+  "selected_task_ids": ["task_sign"],
+  "read_only": true,
+  "disclaimer": "Read-only score simulation preview; official scores and database records were not modified."
+}

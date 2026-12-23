@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/checklist-import-preview.schema.json",
+  "title": "ImportPreviewDto",
+  "type": "object",
+  "required": [
+    "source_fingerprint",
+    "group_count",
+    "focus_area_count",
+    "question_count",
+    "missing_answer_type_count",
+    "validation_errors",
+    "warnings",
+    "rows"
+  ],
+  "properties": {
+    "source_fingerprint": { "type": "string", "minLength": 16 },
+    "group_count": { "type": "integer", "minimum": 1 },
+    "focus_area_count": { "type": "integer", "minimum": 1 },
+    "question_count": { "type": "integer", "minimum": 1 },
+    "missing_answer_type_count": { "type": "integer", "minimum": 0 },
+    "validation_errors": { "type": "array" },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source_group_id",
+          "source_focus_id",
+          "source_question_id",
+          "stable_key",
+          "verification_mode",
+          "weight",
+          "severity",
+          "na_eligible",
+          "reference_image_required",
+          "answer_type_status"
+        ],
+        "properties": {
+          "source_group_id": { "type": "string", "minLength": 1 },
+          "source_focus_id": { "type": "string", "minLength": 1 },
+          "source_question_id": { "type": "string", "minLength": 1 },
+          "stable_key": { "type": "string", "minLength": 1 },
+          "verification_mode": { "type": "string", "enum": ["visual_only", "mixed", "manual_only"] },
+          "weight": { "type": "integer", "minimum": 1 },
+          "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
+          "na_eligible": { "type": "boolean" },
+          "reference_image_required": { "type": "boolean" },
+          "answer_type_status": { "type": "string", "enum": ["confirmed", "needs_human_confirmation"] }
+        }
+      }
+    }
+  }
+}

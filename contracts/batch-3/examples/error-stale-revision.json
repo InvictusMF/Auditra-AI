@@ -1,0 +1,14 @@
+{
+  "error": {
+    "code": "PRECONDITION_FAILED",
+    "message": "Audit aud_demo_01 revision mismatch; expected 7 but persisted revision is 8.",
+    "details": {
+      "response_category": "conflicted",
+      "audit_id": "aud_demo_01",
+      "expected_revision": 7,
+      "current_revision": 8
+    },
+    "request_id": "req_stale_rev_01"
+  },
+  "detail": "Audit aud_demo_01 revision mismatch; expected 7 but persisted revision is 8."
+}

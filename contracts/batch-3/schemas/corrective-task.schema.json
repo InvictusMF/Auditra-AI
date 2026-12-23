@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/corrective-task.schema.json",
+  "title": "CorrectiveTaskAndProofDto",
+  "type": "object",
+  "required": ["task_id", "audit_id", "rule_id", "status", "weight", "severity", "due_at"],
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1 },
+    "audit_id": { "type": "string", "minLength": 1 },
+    "rule_id": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["open", "in_progress", "awaiting_verification", "resolved"] },
+    "weight": { "type": "integer", "minimum": 1 },
+    "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
+    "owner_user_id": { "type": "string" },
+    "instruction": { "type": "string" },
+    "proof_requirement": { "type": "string" },
+    "due_at": { "type": "string", "format": "date-time" },
+    "is_overdue": { "type": "boolean" },
+    "verified_credit_granted": { "type": "boolean" },
+    "latest_proof": { "type": ["object", "null"] }
+  }
+}

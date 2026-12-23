@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/vision-job-v3.schema.json",
+  "title": "VisionJobV3Envelope",
+  "type": "object",
+  "required": ["job_input", "job_result"],
+  "properties": {
+    "job_input": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "audit_id",
+        "submission_id",
+        "submission_version",
+        "rule_id",
+        "rule_version",
+        "rule_category",
+        "rule_criterion",
+        "required_view",
+        "prompt_version",
+        "job_purpose",
+        "verification_mode",
+        "evidence_items"
+      ],
+      "properties": {
+        "job_purpose": { "type": "string", "enum": ["initial_review", "retake_review", "correction_comparison"] },
+        "verification_mode": { "type": "string", "enum": ["visual_only", "mixed", "manual_only"] },
+        "proof_id": { "type": ["string", "null"] },
+        "approved_instruction": { "type": ["string", "null"] },
+        "original_evidence_items": { "type": "array" },
+        "evidence_items": { "type": "array" },
+        "prompt_version": { "type": "string", "enum": ["b2-v1.0", "b3-v1.0"] }
+      }
+    },
+    "job_result": {
+      "type": "object",
+      "required": ["finding", "error_code", "retryable"],
+      "properties": {
+        "finding": {
+          "type": "object",
+          "required": [
+            "finding_id",
+            "job_id",
+            "audit_id",
+            "rule_id",
+            "submission_id",
+            "submission_version",
+            "evidence_ids",
+            "processing_status",
+            "proposed_outcome",
+            "observation",
+            "bounding_regions",
+            "advisory_only"
+          ],
+          "properties": {
+            "processing_status": { "type": "string", "enum": ["pending", "processing", "completed", "provider_unavailable", "failed"] },
+            "proposed_outcome": { "type": ["string", "null"], "enum": ["pass", "fail", "insufficient_evidence", "needs_review", null] },
+            "advisory_only": { "type": "boolean", "const": true },
+            "job_purpose": { "type": ["string", "null"] },
+            "proof_id": { "type": ["string", "null"] }
+          }
+        },
+        "error_code": { "type": ["string", "null"] },
+        "retryable": { "type": "boolean" }
+      }
+    }
+  }
+}

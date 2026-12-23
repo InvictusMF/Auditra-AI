@@ -1,0 +1,38 @@
+{
+  "task": {
+    "task_id": "task_labels",
+    "audit_id": "aud_demo_01",
+    "rule_id": "r_labels",
+    "status": "in_progress",
+    "weight": 15,
+    "severity": "major",
+    "owner_user_id": "usr_dealer_01",
+    "instruction": "Replace faded safety signage labels in customer lounge bay.",
+    "proof_requirement": "Submit clear front-facing photo of newly affixed labels.",
+    "due_at": "2026-12-30T18:00:00Z",
+    "is_overdue": false,
+    "verified_credit_granted": false,
+    "latest_proof": {
+      "proof_id": "proof_labels_1",
+      "task_id": "task_labels",
+      "attempt_number": 1,
+      "evidence_ids": ["ev_new_2"],
+      "status": "rejected",
+      "submitted_at": "2026-12-24T10:30:00Z"
+    }
+  },
+  "proof_decision": {
+    "decision_id": "pdec_02",
+    "proof_id": "proof_labels_1",
+    "decision": "reject",
+    "reason": "Lower label text remains blurred and glare obscures required safety wording.",
+    "auditor_user_id": "usr_auditor_01",
+    "decided_at": "2026-12-24T11:00:00Z"
+  },
+  "audit_status": "correction_open",
+  "audit_revision": 10,
+  "original_score": 65.0,
+  "current_score": 85.0,
+  "grade": "Good",
+  "audit_closed": false
+}

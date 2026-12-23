@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/score-simulation.schema.json",
+  "title": "ScoreSimulationDto",
+  "type": "object",
+  "required": [
+    "audit_id",
+    "original_score",
+    "current_score",
+    "simulated_score",
+    "simulated_grade",
+    "selected_task_ids",
+    "read_only"
+  ],
+  "properties": {
+    "audit_id": { "type": "string", "minLength": 1 },
+    "original_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+    "current_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+    "simulated_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+    "simulated_grade": { "type": "string", "enum": ["Excellent", "Good", "Needs improvement", "Poor"] },
+    "selected_task_ids": { "type": "array", "items": { "type": "string" } },
+    "read_only": { "type": "boolean", "const": true }
+  }
+}

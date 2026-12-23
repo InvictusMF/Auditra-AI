@@ -1,0 +1,65 @@
+{
+  "job_input": {
+    "job_id": "job_proof_cmp_01",
+    "audit_id": "aud_demo_01",
+    "submission_id": "sub_demo_01",
+    "submission_version": 1,
+    "rule_id": "r_sign",
+    "rule_version": "1.0.0",
+    "rule_category": "exterior_access",
+    "rule_criterion": "Primary exterior signage is unobstructed and legible across the showroom frontage.",
+    "required_view": "Full daytime frontage view showing the complete primary sign.",
+    "na_eligible": false,
+    "prompt_version": "b3-v1.0",
+    "job_purpose": "correction_comparison",
+    "verification_mode": "visual_only",
+    "proof_id": "proof_1",
+    "approved_instruction": "Remove temporary banner obstructing the primary frontage signage.",
+    "original_evidence_items": [
+      {
+        "evidence_id": "ev_sign_init_1",
+        "media_type": "image/jpeg",
+        "note": "Original failing baseline (BEFORE)."
+      }
+    ],
+    "evidence_items": [
+      {
+        "evidence_id": "ev_new_1",
+        "media_type": "image/jpeg",
+        "note": "Dealer replacement proof photo (AFTER)."
+      }
+    ],
+    "reference_image": null,
+    "reference_image_required": false
+  },
+  "job_result": {
+    "finding": {
+      "finding_id": "fnd_proof_cmp_01",
+      "job_id": "job_proof_cmp_01",
+      "audit_id": "aud_demo_01",
+      "rule_id": "r_sign",
+      "submission_id": "sub_demo_01",
+      "submission_version": 1,
+      "job_purpose": "correction_comparison",
+      "proof_id": "proof_1",
+      "evidence_ids": ["ev_new_1"],
+      "processing_status": "completed",
+      "proposed_outcome": "pass",
+      "observation": "Compared against original failure ev_sign_init_1, obstructing banner is removed in ev_new_1 and full frontage sign is readable.",
+      "bounding_regions": [],
+      "quality_warnings": [],
+      "advisory_only": true,
+      "prompt_version": "b3-v1.0",
+      "completed_at": "2026-12-24T09:16:04Z"
+    },
+    "error_code": null,
+    "retryable": false,
+    "latency_ms": 1950,
+    "token_usage": {
+      "input_token_count": 620,
+      "output_token_count": 72,
+      "total_token_count": 692,
+      "cost_usd": null
+    }
+  }
+}

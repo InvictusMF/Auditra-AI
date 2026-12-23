@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/approval.schema.json",
+  "title": "ApprovalPreviewAndCompleteDto",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "audit_id",
+        "revision",
+        "can_approve",
+        "unscorable",
+        "blockers",
+        "total_scorable_weight_t",
+        "passed_weight_p",
+        "failed_weight_f",
+        "coverage_percent",
+        "required_task_rule_ids"
+      ],
+      "properties": {
+        "audit_id": { "type": "string" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "can_approve": { "type": "boolean" },
+        "unscorable": { "type": "boolean" },
+        "blockers": { "type": "array", "items": { "type": "string" } },
+        "total_scorable_weight_t": { "type": "integer", "minimum": 0 },
+        "passed_weight_p": { "type": "integer", "minimum": 0 },
+        "failed_weight_f": { "type": "integer", "minimum": 0 },
+        "pending_weight": { "type": "integer", "minimum": 0 },
+        "coverage_percent": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+        "projected_original_score": { "type": ["number", "null"], "minimum": 0.0, "maximum": 100.0 },
+        "projected_grade": { "type": ["string", "null"], "enum": ["Excellent", "Good", "Needs improvement", "Poor", null] },
+        "required_task_rule_ids": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "audit_id",
+        "revision",
+        "status",
+        "baseline_id",
+        "original_score",
+        "current_score",
+        "grade",
+        "unresolved_critical_count",
+        "tasks"
+      ],
+      "properties": {
+        "audit_id": { "type": "string" },
+        "revision": { "type": "integer", "minimum": 2 },
+        "status": { "type": "string", "enum": ["correction_open", "closed"] },
+        "baseline_id": { "type": "string", "minLength": 1 },
+        "original_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+        "current_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+        "grade": { "type": "string", "enum": ["Excellent", "Good", "Needs improvement", "Poor"] },
+        "unresolved_critical_count": { "type": "integer", "minimum": 0 },
+        "tasks": { "type": "array" }
+      }
+    }
+  ]
+}
