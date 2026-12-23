@@ -1,0 +1,36 @@
+{
+  "response_category": "blocked",
+  "privacy_gate": {
+    "audit_id": "aud_demo_01",
+    "evidence_id": "ev_sign_init_1",
+    "privacy_disposition": "blocked_consent_absent",
+    "external_processing_consented": false,
+    "redaction_applied": false,
+    "manual_fallback_triggered": true,
+    "gemini_calls_made": 0,
+    "reason": "External AI processing consent is absent; routed cleanly to manual auditor review without invoking Gemini or indicating a provider outage."
+  },
+  "job_result": {
+    "finding": {
+      "finding_id": "fnd_priv_blk_01",
+      "job_id": "job_sign_priv_blk",
+      "audit_id": "aud_demo_01",
+      "rule_id": "r_sign",
+      "submission_id": "sub_demo_01",
+      "submission_version": 1,
+      "job_purpose": "initial_review",
+      "proof_id": null,
+      "evidence_ids": [],
+      "processing_status": "completed",
+      "proposed_outcome": "needs_review",
+      "observation": "External AI skipped by privacy gate (blocked_consent_absent); complete review manually.",
+      "bounding_regions": [],
+      "quality_warnings": [],
+      "advisory_only": true,
+      "prompt_version": "b3-v1.0",
+      "completed_at": "2026-12-23T06:40:05Z"
+    },
+    "error_code": null,
+    "retryable": false
+  }
+}

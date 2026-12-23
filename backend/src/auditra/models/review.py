@@ -87,6 +87,7 @@ class Submission(Base):
             "status IN ('draft', 'submitted')",
             name="ck_submissions_status",
         ),
+        CheckConstraint("revision >= 1", name="ck_submissions_revision_positive"),
     )
 
     submission_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -97,6 +98,7 @@ class Submission(Base):
         index=True,
     )
     submission_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     submission_type: Mapped[str] = mapped_column(
         String(16),
         nullable=False,
@@ -281,10 +283,12 @@ class AnalysisJob(Base):
             ondelete="CASCADE",
             name="fk_analysis_jobs_audit_rule",
         ),
-        UniqueConstraint(
-            "submission_id",
-            "rule_id",
-            name="uq_analysis_jobs_submission_rule",
+        ForeignKeyConstraint(
+            ["proof_id", "audit_id"],
+            ["correction_proof_attempts.proof_id", "correction_proof_attempts.audit_id"],
+            ondelete="CASCADE",
+            use_alter=True,
+            name="fk_analysis_jobs_proof_audit",
         ),
         CheckConstraint(
             "status IN ('pending', 'processing', 'completed', 'provider_unavailable', 'failed')",
@@ -302,6 +306,46 @@ class AnalysisJob(Base):
             "submission_version >= 1",
             name="ck_analysis_jobs_submission_version_positive",
         ),
+        CheckConstraint(
+            "job_purpose IN ('initial_review', 'retake_review', 'correction_comparison')",
+            name="ck_analysis_jobs_purpose",
+        ),
+        CheckConstraint(
+            "verification_mode IN ('visual_only', 'mixed', 'manual_only')",
+            name="ck_analysis_jobs_verification_mode",
+        ),
+        CheckConstraint(
+            "input_version >= 1",
+            name="ck_analysis_jobs_input_version_positive",
+        ),
+        CheckConstraint(
+            "(job_purpose = 'correction_comparison' AND proof_id IS NOT NULL) OR "
+            "(job_purpose IN ('initial_review', 'retake_review') AND proof_id IS NULL)",
+            name="ck_analysis_jobs_purpose_proof_invariant",
+        ),
+        CheckConstraint(
+            "privacy_disposition IS NULL OR privacy_disposition IN "
+            "('cleared', 'blocked_consent_absent', 'blocked_consent_withdrawn', "
+            "'blocked_uncertain_masking', 'blocked_insufficient_clearance')",
+            name="ck_analysis_jobs_privacy_disposition",
+        ),
+        Index(
+            "ux_analysis_jobs_submission_noncorrection",
+            "job_purpose",
+            "submission_id",
+            "rule_id",
+            "input_version",
+            unique=True,
+            postgresql_where=text("proof_id IS NULL"),
+        ),
+        Index(
+            "ux_analysis_jobs_correction_proof",
+            "proof_id",
+            "rule_id",
+            "input_version",
+            unique=True,
+            postgresql_where=text("job_purpose = 'correction_comparison'"),
+        ),
         Index(
             "ix_analysis_jobs_poll",
             "status",
@@ -316,6 +360,15 @@ class AnalysisJob(Base):
     submission_version: Mapped[int] = mapped_column(Integer, nullable=False)
     audit_id: Mapped[str] = mapped_column(String(64), nullable=False)
     rule_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    job_purpose: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="initial_review", server_default="initial_review"
+    )
+    verification_mode: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="visual_only", server_default="visual_only"
+    )
+    proof_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    input_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    privacy_disposition: Mapped[str | None] = mapped_column(String(48), nullable=True)
     status: Mapped[str] = mapped_column(
         String(32),
         nullable=False,

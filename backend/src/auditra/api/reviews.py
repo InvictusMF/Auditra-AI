@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Header, Response, status
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,7 @@ from auditra.models import (
     Submission,
     SubmissionEvidence,
 )
+from auditra.schemas.batch3 import BaselineApprovalReceiptDto
 from auditra.schemas.review import (
     AuditorReviewRuleDto,
     AuditorReviewWorkspaceDto,
@@ -50,6 +51,16 @@ from auditra.services.audit_lifecycle import (
     transition_audit_status,
 )
 from auditra.services.authorization import authorize_audit_read
+from auditra.services.batch3_common import (
+    canonical_request_hash,
+    lookup_idempotency_replay,
+    parse_strong_if_match,
+    require_idempotency_key,
+    save_idempotency_record,
+    set_etag_header,
+    verify_revision_precondition,
+)
+from auditra.services.corrections import execute_v3_baseline_approval
 
 router = APIRouter(prefix="/api/v1/audits", tags=["reviews"])
 
@@ -485,6 +496,7 @@ def record_human_rule_decision(
         select(AnalysisJob).where(
             AnalysisJob.submission_id == target_sub.submission_id,
             AnalysisJob.rule_id == rule_id,
+            AnalysisJob.proof_id.is_(None),
         )
     ).scalar_one_or_none()
     finding = (
@@ -730,14 +742,17 @@ def record_human_rule_decision(
     return build_human_decision_dto(decision, decided_by_name=auth.account.full_name)
 
 
-@router.post("/{audit_id}/complete-review", response_model=CompleteReviewResponse)
+@router.post("/{audit_id}/complete-review", response_model=CompleteReviewResponse | BaselineApprovalReceiptDto)
 def complete_audit_review(
     audit_id: str,
+    response: Response,
     payload: CompleteReviewRequest | None = None,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     auth: AuthenticatedContext = Depends(require_csrf_and_origin),
     session: Session = Depends(get_db_session),
-) -> CompleteReviewResponse:
-    """Complete initial audit review once all rules have terminal human decisions and zero open retakes."""
+):
+    """Complete initial audit review (v2) or immutable baseline approval + corrective task generation (v3)."""
     _authorize_assigned_auditor_mutation(session, audit_id=audit_id, auth=auth)
 
     locked_audit = session.execute(
@@ -749,6 +764,47 @@ def complete_audit_review(
     if locked_audit is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Audit not found.")
     _verify_auditor_lock_ownership(session, locked_audit=locked_audit, user_id=auth.account.user_id)
+
+    if locked_audit.lifecycle_version == "v3":
+        idem_key = require_idempotency_key(idempotency_key)
+        note_val = payload.summary_note.strip() if payload and payload.summary_note and payload.summary_note.strip() else None
+        req_hash = canonical_request_hash({"audit_id": audit_id, "summary_note": note_val})
+        replay = lookup_idempotency_replay(
+            session,
+            company_id=locked_audit.company_id,
+            actor_user_id=auth.account.user_id,
+            endpoint_key="complete_review",
+            resource_id=audit_id,
+            idempotency_key=idem_key,
+            request_fingerprint=req_hash,
+        )
+        if replay is not None:
+            return replay
+
+        expected_rev = parse_strong_if_match(if_match)
+        verify_revision_precondition(expected_rev, locked_audit.revision, resource="audit")
+        receipt = execute_v3_baseline_approval(
+            session,
+            audit=locked_audit,
+            actor_user_id=auth.account.user_id,
+            actor_role=auth.account.role,
+            summary_note=note_val,
+        )
+        save_idempotency_record(
+            session,
+            company_id=locked_audit.company_id,
+            actor_user_id=auth.account.user_id,
+            endpoint_key="complete_review",
+            resource_id=audit_id,
+            idempotency_key=idem_key,
+            request_fingerprint=req_hash,
+            response_status=status.HTTP_200_OK,
+            response_body=receipt.model_dump(mode="json"),
+        )
+        session.commit()
+        set_etag_header(response, receipt.revision)
+        return receipt
+
     if locked_audit.status not in _REVIEWABLE_AUDIT_STATUSES:
         raise ApiError(
             status.HTTP_409_CONFLICT,

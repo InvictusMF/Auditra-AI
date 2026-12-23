@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/report-snapshot.schema.json",
+  "title": "ReportSnapshotDto",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "report_id",
+    "audit_id",
+    "report_type",
+    "snapshot_ref",
+    "audience",
+    "renderer_version",
+    "status",
+    "created_at"
+  ],
+  "properties": {
+    "response_category": { "type": "string", "enum": ["complete", "blocked", "conflicted", "unavailable"] },
+    "report_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "report_type": { "type": "string", "enum": ["baseline", "interim", "final"] },
+    "snapshot_ref": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "audience": { "type": "string", "enum": ["internal_auditor", "dealer"] },
+    "renderer_version": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "status": { "type": "string", "enum": ["queued", "generating", "ready", "failed"] },
+    "byte_size": { "type": ["integer", "null"], "minimum": 1 },
+    "sha256_hex": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+    "download_url": { "type": ["string", "null"] },
+    "error_code": { "type": ["string", "null"] },
+    "created_at": { "type": "string", "format": "date-time" },
+    "completed_at": { "type": ["string", "null"], "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "ready" } } },
+      "then": {
+        "properties": {
+          "byte_size": { "type": "integer", "minimum": 1 },
+          "sha256_hex": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
+          "download_url": { "type": "string", "minLength": 1, "pattern": "^/api/v1/reports/" },
+          "error_code": { "type": "null" },
+          "completed_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "failed" } } },
+      "then": {
+        "properties": {
+          "error_code": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "download_url": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "enum": ["queued", "generating"] } } },
+      "then": {
+        "properties": {
+          "byte_size": { "type": "null" },
+          "sha256_hex": { "type": "null" },
+          "download_url": { "type": "null" },
+          "error_code": { "type": "null" },
+          "completed_at": { "type": "null" }
+        }
+      }
+    }
+  ]
+}

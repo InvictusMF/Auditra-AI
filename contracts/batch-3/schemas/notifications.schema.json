@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/notifications.schema.json",
+  "title": "NotificationsInboxResponse",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items", "total", "page", "page_size", "total_pages", "unread_count"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["notification_id", "event_type", "title", "message", "deep_link", "created_at", "read_at"],
+        "properties": {
+          "notification_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "audit_assigned",
+              "submission_received",
+              "retake_requested",
+              "retake_resubmitted",
+              "checklist_published",
+              "task_issued",
+              "proof_submitted",
+              "correction_accepted",
+              "correction_rejected",
+              "audit_or_task_overdue",
+              "audit_closed"
+            ]
+          },
+          "title": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "message": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "deep_link": { "type": "string", "minLength": 1, "pattern": "^/" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "read_at": { "type": ["string", "null"], "format": "date-time" }
+        }
+      }
+    },
+    "total": { "type": "integer", "minimum": 0 },
+    "page": { "type": "integer", "minimum": 1 },
+    "page_size": { "type": "integer", "minimum": 1, "maximum": 100 },
+    "total_pages": { "type": "integer", "minimum": 0 },
+    "unread_count": { "type": "integer", "minimum": 0 }
+  }
+}

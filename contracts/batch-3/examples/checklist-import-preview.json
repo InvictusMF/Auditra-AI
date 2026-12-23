@@ -1,0 +1,42 @@
+{
+  "source_fingerprint": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "group_count": 5,
+  "focus_area_count": 26,
+  "question_count": 54,
+  "missing_answer_type_count": 2,
+  "validation_errors": [],
+  "warnings": [
+    "Question '1.10' lacks an explicit answer type and must be confirmed before publish.",
+    "Question '4.2' lacks an explicit answer type and must be confirmed before publish."
+  ],
+  "rows": [
+    {
+      "source_group_id": "G1",
+      "source_focus_id": "1.1",
+      "source_question_id": "1.1",
+      "stable_key": "q_1_1",
+      "title": "Primary Exterior Brand Sign Visibility",
+      "verification_mode": "visual_only",
+      "required_views": ["Frontage wide daytime shot"],
+      "weight": 20,
+      "severity": "critical",
+      "na_eligible": false,
+      "reference_image_required": false,
+      "answer_type_status": "confirmed"
+    },
+    {
+      "source_group_id": "G1",
+      "source_focus_id": "1.10",
+      "source_question_id": "1.10",
+      "stable_key": "q_1_10",
+      "title": "Service Wayfinding Directional Plaque",
+      "verification_mode": "mixed",
+      "required_views": ["Entrance corridor view"],
+      "weight": 15,
+      "severity": "major",
+      "na_eligible": true,
+      "reference_image_required": false,
+      "answer_type_status": "needs_human_confirmation"
+    }
+  ]
+}

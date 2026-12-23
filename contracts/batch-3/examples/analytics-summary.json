@@ -1,0 +1,41 @@
+{
+  "response_category": "complete",
+  "cohort_filters": {
+    "checklist_id": "chk_demo_v3",
+    "checklist_version": "1.0.0",
+    "region": null,
+    "date_from_ist": "2026-12-01",
+    "date_to_ist": "2026-12-31"
+  },
+  "scored_audit_count": 1,
+  "pending_submission_count": 1,
+  "excluded_audit_count": 1,
+  "avg_original_score": 65.0,
+  "avg_current_score": 85.0,
+  "avg_paired_improvement": 20.0,
+  "open_task_count": 1,
+  "overdue_task_count": 0,
+  "unresolved_critical_count": 0,
+  "resolution_rate_percent": 50.0,
+  "outlets": [
+    {
+      "rank": 1,
+      "outlet_id": "outlet_demo_01",
+      "outlet_code": "DEMO-01",
+      "outlet_name": "Demo Mobility Outlet 01",
+      "region": "North",
+      "latest_audit_id": "aud_demo_01",
+      "approved_at": "2026-12-23T08:00:00Z",
+      "original_score": 65.0,
+      "current_score": 85.0
+    }
+  ],
+  "regional_averages": [
+    {
+      "region": "North",
+      "outlet_count": 1,
+      "avg_original_score": 65.0,
+      "avg_current_score": 85.0
+    }
+  ]
+}

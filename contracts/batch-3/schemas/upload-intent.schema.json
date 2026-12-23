@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/upload-intent.schema.json",
+  "title": "UploadIntentDto",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "intent_id",
+    "batch_id",
+    "batch_revision",
+    "audit_id",
+    "rule_id",
+    "upload_mode",
+    "upload_url",
+    "required_headers",
+    "declared_media_type",
+    "declared_byte_size",
+    "declared_sha256_hex",
+    "status",
+    "expires_at"
+  ],
+  "properties": {
+    "intent_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "batch_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "batch_revision": { "type": "integer", "minimum": 1 },
+    "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "rule_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "view_slot_id": { "type": ["string", "null"] },
+    "upload_mode": { "type": "string", "enum": ["direct_put", "local_multipart"] },
+    "upload_url": { "type": ["string", "null"] },
+    "required_headers": { "type": "object" },
+    "declared_media_type": { "type": "string", "enum": ["image/jpeg", "image/png"] },
+    "declared_byte_size": { "type": "integer", "minimum": 1, "maximum": 10485760 },
+    "declared_sha256_hex": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
+    "status": { "type": "string", "enum": ["issued", "finalized", "expired", "failed"] },
+    "supersedes_intent_id": { "type": ["string", "null"] },
+    "expires_at": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "upload_mode": { "const": "direct_put" },
+          "status": { "const": "issued" }
+        }
+      },
+      "then": {
+        "properties": {
+          "upload_url": { "type": "string", "minLength": 9, "pattern": "^https://" },
+          "required_headers": {
+            "type": "object",
+            "required": ["Content-Type"],
+            "properties": { "Content-Type": { "type": "string", "enum": ["image/jpeg", "image/png"] } }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "upload_mode": { "const": "local_multipart" } }
+      },
+      "then": {
+        "properties": { "upload_url": { "type": "null" } }
+      }
+    }
+  ]
+}

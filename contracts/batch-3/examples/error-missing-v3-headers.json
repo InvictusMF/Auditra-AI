@@ -1,0 +1,14 @@
+{
+  "error": {
+    "code": "APPROVAL_REQUIRES_V3_CONTRACT",
+    "message": "Audit aud_demo_01 uses lifecycle_version 'v3'; provide If-Match, Idempotency-Key, and corrective task specs for all confirmed failures.",
+    "details": {
+      "response_category": "blocked",
+      "audit_id": "aud_demo_01",
+      "lifecycle_version": "v3",
+      "missing_headers": ["If-Match", "Idempotency-Key"]
+    },
+    "request_id": "req_v3_contract_01"
+  },
+  "detail": "Audit aud_demo_01 uses lifecycle_version 'v3'; provide If-Match, Idempotency-Key, and corrective task specs for all confirmed failures."
+}

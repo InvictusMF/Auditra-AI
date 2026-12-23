@@ -1,0 +1,22 @@
+{
+  "response_category": "empty",
+  "cohort_filters": {
+    "checklist_id": "chk_demo_v3",
+    "checklist_version": "1.0.0",
+    "region": "West",
+    "date_from_ist": "2026-12-01",
+    "date_to_ist": "2026-12-31"
+  },
+  "scored_audit_count": 0,
+  "pending_submission_count": 0,
+  "excluded_audit_count": 0,
+  "avg_original_score": null,
+  "avg_current_score": null,
+  "avg_paired_improvement": null,
+  "open_task_count": 0,
+  "overdue_task_count": 0,
+  "unresolved_critical_count": 0,
+  "resolution_rate_percent": null,
+  "outlets": [],
+  "regional_averages": []
+}

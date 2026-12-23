@@ -1,0 +1,32 @@
+{
+  "response_category": "blocked",
+  "preview": {
+    "audit_id": "aud_demo_unscorable_02",
+    "revision": 4,
+    "can_approve": false,
+    "unscorable": true,
+    "blockers": [
+      "Total scorable weight T is 0 because all frozen checklist rules were approved N/A; supersede required."
+    ],
+    "total_scorable_weight_t": 0,
+    "passed_weight_p": 0,
+    "failed_weight_f": 0,
+    "pending_weight": 0,
+    "coverage_percent": 0.0,
+    "projected_original_score": null,
+    "projected_grade": null,
+    "required_task_rule_ids": []
+  },
+  "approval_error": {
+    "error": {
+      "code": "AUDIT_UNSCORABLE",
+      "message": "Audit cannot be approved because total scorable weight T equals 0.",
+      "details": {
+        "audit_id": "aud_demo_unscorable_02",
+        "total_scorable_weight_t": 0
+      },
+      "request_id": "req_unscorable_01"
+    },
+    "detail": "Audit cannot be approved because total scorable weight T equals 0."
+  }
+}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, Query, status
+from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Response, UploadFile, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
@@ -24,9 +24,12 @@ from auditra.models import (
     Audit,
     AuditRule,
     Checklist,
+    ChecklistGroup,
     ChecklistRule,
+    FocusArea,
     Outlet,
     ReferenceImage,
+    RequiredViewSlot,
 )
 from auditra.schemas.admin import (
     ChecklistDto,
@@ -41,7 +44,25 @@ from auditra.schemas.admin import (
     UpdateChecklistDraftRequest,
     UpdateChecklistRuleRequest,
 )
+from auditra.schemas.batch3 import (
+    ChecklistImportPreviewDto,
+    ChecklistImportResultDto,
+    ChecklistVersionDiffDto,
+    ReferenceApprovalRequest,
+    UpdateRuleAnswerTypeRequest,
+)
 from auditra.services.auth import utc_now
+from auditra.services.batch3_common import (
+    parse_strong_if_match,
+    set_etag_header,
+    verify_revision_precondition,
+)
+from auditra.services.checklist_import import (
+    MAX_CHECKLIST_XLSX_BYTES,
+    commit_checklist_import,
+    diff_checklist_versions,
+    parse_checklist_xlsx,
+)
 from auditra.services.image_validation import (
     ImageValidationError,
     read_bounded_bytes,
@@ -575,17 +596,37 @@ def publish_checklist_version(
             "Checklist version must have at least one rule before publishing.",
         )
 
+    unresolved_modes = [
+        r.rule_id for r in loaded.rules if r.answer_type_status == "needs_human_confirmation"
+    ]
+    if unresolved_modes:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "UNRESOLVED_ANSWER_TYPE",
+            "Checklist contains rules with unconfirmed answer types.",
+            details={"rule_ids": unresolved_modes},
+        )
+
     for rule in loaded.rules:
         if rule.reference_image_required:
-            if not rule.reference_image_id or session.get(ReferenceImage, rule.reference_image_id) is None:
+            has_ref = bool(rule.reference_image_id) and session.get(ReferenceImage, rule.reference_image_id) is not None
+            if not has_ref:
+                err_code = "MISSING_REQUIRED_REFERENCE" if loaded.source_kind == "imported" else "CHECKLIST_VALIDATION_FAILED"
                 raise ApiError(
                     status.HTTP_409_CONFLICT,
-                    "CHECKLIST_VALIDATION_FAILED",
+                    err_code,
                     f"Rule '{rule.rule_id}' requires a valid reference image before publishing.",
+                )
+            if loaded.source_kind == "imported" and rule.reference_approved_at is None:
+                raise ApiError(
+                    status.HTTP_409_CONFLICT,
+                    "MISSING_REQUIRED_REFERENCE",
+                    f"Rule '{rule.rule_id}' requires explicit reference approval before publishing.",
                 )
 
     loaded.status = "published"
     loaded.published_at = utc_now()
+    loaded.revision += 1
     session.commit()
     return _build_version_dto(_get_version_or_404(session, checklist_id=checklist_id, version=version))
 
@@ -624,10 +665,66 @@ def clone_checklist_version(
         title=source.title,
         description=source.description,
         status="draft",
+        source_kind="cloned",
+        source_fingerprint=source.source_fingerprint,
+        revision=1,
         published_at=None,
         created_by=auth.account.user_id,
     )
     session.add(cloned)
+    session.flush()
+
+    old_groups = (
+        session.execute(
+            select(ChecklistGroup).where(
+                ChecklistGroup.checklist_id == checklist_id,
+                ChecklistGroup.checklist_version == version,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    group_map: dict[str, str] = {}
+    for g in old_groups:
+        new_gid = f"{g.group_id[:40]}_{uuid4().hex[:8]}"
+        group_map[g.group_id] = new_gid
+        session.add(
+            ChecklistGroup(
+                group_id=new_gid,
+                checklist_id=checklist_id,
+                checklist_version=new_version,
+                source_group_id=g.source_group_id,
+                title=g.title,
+                display_order=g.display_order,
+            )
+        )
+    session.flush()
+
+    old_focus = (
+        session.execute(
+            select(FocusArea).where(
+                FocusArea.checklist_id == checklist_id,
+                FocusArea.checklist_version == version,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    focus_map: dict[str, str] = {}
+    for f in old_focus:
+        new_fid = f"{f.focus_area_id[:40]}_{uuid4().hex[:8]}"
+        focus_map[f.focus_area_id] = new_fid
+        session.add(
+            FocusArea(
+                focus_area_id=new_fid,
+                group_id=group_map.get(f.group_id, f.group_id),
+                checklist_id=checklist_id,
+                checklist_version=new_version,
+                source_focus_id=f.source_focus_id,
+                title=f.title,
+                display_order=f.display_order,
+            )
+        )
     session.flush()
 
     for rule in source.rules:
@@ -647,10 +744,185 @@ def clone_checklist_version(
                 reference_image_required=rule.reference_image_required,
                 reference_image_id=rule.reference_image_id,
                 display_order=rule.display_order,
+                focus_area_id=focus_map.get(rule.focus_area_id) if rule.focus_area_id else None,
+                source_group_id=rule.source_group_id,
+                source_focus_id=rule.source_focus_id,
+                source_question_id=rule.source_question_id,
+                stable_key=rule.stable_key,
+                verification_mode=rule.verification_mode,
+                coverage_rule=rule.coverage_rule,
+                subject_linkage=rule.subject_linkage,
+                retake_guidance=rule.retake_guidance,
+                answer_type_status=rule.answer_type_status,
+                allowed_evidence_types=list(rule.allowed_evidence_types or ["image/jpeg", "image/png"]),
+                reference_approved_by=rule.reference_approved_by,
+                reference_approved_at=rule.reference_approved_at,
+                rule_fingerprint=rule.rule_fingerprint,
+            )
+        )
+    session.flush()
+
+    old_slots = (
+        session.execute(
+            select(RequiredViewSlot).where(
+                RequiredViewSlot.checklist_id == checklist_id,
+                RequiredViewSlot.checklist_version == version,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for sl in old_slots:
+        session.add(
+            RequiredViewSlot(
+                view_slot_id=f"slot_{uuid4().hex[:14]}",
+                checklist_id=checklist_id,
+                checklist_version=new_version,
+                rule_id=sl.rule_id,
+                slot_label=sl.slot_label,
+                required_count=sl.required_count,
+                display_order=sl.display_order,
+                reuse_group=sl.reuse_group,
             )
         )
     session.commit()
     return _build_version_dto(_get_version_or_404(session, checklist_id=checklist_id, version=new_version))
+
+
+@admin_checklists_router.post(
+    "/import/preview",
+    response_model=ChecklistImportPreviewDto,
+)
+async def preview_checklist_import(
+    file: UploadFile = File(...),
+    _auth: AuthenticatedContext = Depends(require_admin_mutation),
+    session: Session = Depends(get_db_session),
+) -> ChecklistImportPreviewDto:
+    """Dry-run Excel checklist parser and validator with zero database writes."""
+    raw = await file.read(MAX_CHECKLIST_XLSX_BYTES + 1)
+    parsed = parse_checklist_xlsx(raw, filename=file.filename or "checklist.xlsx", session=session)
+    return parsed.preview
+
+
+@admin_checklists_router.post(
+    "/import",
+    response_model=ChecklistImportResultDto,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_checklist_xlsx(
+    response: Response,
+    file: UploadFile = File(...),
+    checklist_id: str = Form(default=""),
+    version: str = Form(default="1.0.0"),
+    title: str = Form(default="Imported Dealership Checklist"),
+    description: str | None = Form(default=None),
+    allow_duplicate_fingerprint: bool = Form(default=False),
+    auth: AuthenticatedContext = Depends(require_admin_mutation),
+    session: Session = Depends(get_db_session),
+) -> ChecklistImportResultDto:
+    """Parse, validate, and transactionally persist an Excel checklist into a draft version."""
+    raw = await file.read(MAX_CHECKLIST_XLSX_BYTES + 1)
+    parsed = parse_checklist_xlsx(raw, filename=file.filename or "checklist.xlsx", session=session)
+    cid = checklist_id.strip() or f"chk_{uuid4().hex[:10]}"
+    result = commit_checklist_import(
+        session,
+        parsed=parsed,
+        checklist_id=cid,
+        version=version.strip() or "1.0.0",
+        title=title,
+        description=description,
+        actor_user_id=auth.account.user_id,
+        allow_duplicate_fingerprint=allow_duplicate_fingerprint,
+    )
+    session.commit()
+    set_etag_header(response, result.revision)
+    return result
+
+
+@admin_checklists_router.patch(
+    "/{checklist_id}/versions/{version}/rules/{rule_id}/answer-type",
+    response_model=ChecklistRuleDto,
+)
+def resolve_draft_rule_answer_type(
+    checklist_id: str,
+    version: str,
+    rule_id: str,
+    payload: UpdateRuleAnswerTypeRequest,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    _auth: AuthenticatedContext = Depends(require_admin_mutation),
+    session: Session = Depends(get_db_session),
+) -> ChecklistRuleDto:
+    """Confirm or update a draft rule's verification_mode / answer_type_status with strong If-Match."""
+    expected_rev = parse_strong_if_match(if_match)
+    loaded = _get_version_or_404(session, checklist_id=checklist_id, version=version)
+    _require_draft(loaded)
+    verify_revision_precondition(expected_rev, loaded.revision, resource="checklist_version")
+    rule = session.get(ChecklistRule, (checklist_id, version, rule_id))
+    if rule is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Checklist rule not found.")
+    rule.verification_mode = payload.verification_mode
+    rule.answer_type_status = payload.answer_type_status
+    loaded.revision += 1
+    session.commit()
+    session.refresh(rule)
+    set_etag_header(response, loaded.revision)
+    return _build_rule_dto(rule)
+
+
+@admin_checklists_router.post(
+    "/{checklist_id}/versions/{version}/rules/{rule_id}/reference-approvals",
+    response_model=ChecklistRuleDto,
+)
+def approve_draft_rule_reference(
+    checklist_id: str,
+    version: str,
+    rule_id: str,
+    payload: ReferenceApprovalRequest,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    auth: AuthenticatedContext = Depends(require_admin_mutation),
+    session: Session = Depends(get_db_session),
+) -> ChecklistRuleDto:
+    """Attach and record explicit admin approval for a draft rule's reference photograph."""
+    expected_rev = parse_strong_if_match(if_match)
+    loaded = _get_version_or_404(session, checklist_id=checklist_id, version=version)
+    _require_draft(loaded)
+    verify_revision_precondition(expected_rev, loaded.revision, resource="checklist_version")
+    rule = session.get(ChecklistRule, (checklist_id, version, rule_id))
+    if rule is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Checklist rule not found.")
+    ref = session.get(ReferenceImage, payload.reference_image_id.strip())
+    if ref is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Reference image not found.")
+    rule.reference_image_id = ref.reference_image_id
+    rule.reference_approved_by = auth.account.user_id
+    rule.reference_approved_at = utc_now()
+    loaded.revision += 1
+    session.commit()
+    session.refresh(rule)
+    set_etag_header(response, loaded.revision)
+    return _build_rule_dto(rule)
+
+
+@admin_checklists_router.get(
+    "/{checklist_id}/versions/{version}/diff",
+    response_model=ChecklistVersionDiffDto,
+)
+def get_checklist_version_diff(
+    checklist_id: str,
+    version: str,
+    compare_to: str = Query(..., min_length=1, max_length=32),
+    _auth: AuthenticatedContext = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> ChecklistVersionDiffDto:
+    """Compare a checklist version against another target version."""
+    return diff_checklist_versions(
+        session,
+        checklist_id=checklist_id,
+        base_version=compare_to.strip(),
+        target_version=version,
+    )
 
 
 @reference_images_router.get("/{reference_image_id}/file")

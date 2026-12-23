@@ -1,0 +1,39 @@
+{
+  "task": {
+    "task_id": "task_sign",
+    "audit_id": "aud_demo_01",
+    "rule_id": "r_sign",
+    "status": "resolved",
+    "weight": 20,
+    "severity": "critical",
+    "owner_user_id": "usr_dealer_01",
+    "instruction": "Remove temporary banner obstructing the primary frontage signage.",
+    "proof_requirement": "Submit daytime wide frontage photograph with complete sign unobstructed.",
+    "due_at": "2026-12-30T18:00:00Z",
+    "revision": 5,
+    "is_overdue": false,
+    "verified_credit_granted": true,
+    "latest_proof": {
+      "proof_id": "proof_1",
+      "task_id": "task_sign",
+      "attempt_number": 1,
+      "evidence_ids": ["ev_new_1"],
+      "status": "accepted",
+      "submitted_at": "2026-12-24T09:15:00Z"
+    }
+  },
+  "proof_decision": {
+    "decision_id": "pdec_01",
+    "proof_id": "proof_1",
+    "decision": "accept",
+    "reason": "Replacement sign is readable",
+    "auditor_user_id": "usr_auditor_01",
+    "decided_at": "2026-12-24T10:00:00Z"
+  },
+  "audit_status": "correction_open",
+  "audit_revision": 9,
+  "original_score": 65.0,
+  "current_score": 85.0,
+  "grade": "Good",
+  "audit_closed": false
+}
