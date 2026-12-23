@@ -15,12 +15,17 @@ from auditra.api.admin_checklists import (
     reference_images_router,
 )
 from auditra.api.admin_outlets import router as admin_outlets_router
+from auditra.api.analytics import analytics_router
 from auditra.api.audits import router as audits_router
+from auditra.api.audits_b3 import audits_b3_router
 from auditra.api.auth import router as auth_router
 from auditra.api.errors import build_error_payload, register_exception_handlers
 from auditra.api.evidence import router as evidence_router
 from auditra.api.health import router as health_router
+from auditra.api.notifications_b3 import jobs_b3_router, notifications_router
+from auditra.api.reports import reports_router
 from auditra.api.reviews import router as reviews_router
+from auditra.api.tasks import audits_scoring_router, tasks_router
 from auditra.config import Settings, get_settings
 from auditra.db import build_engine, build_session_factory
 from auditra.services.analysis import AnalysisDispatcher, AnalyzerFactory
@@ -40,6 +45,8 @@ _EVIDENCE_UPLOAD_PATH_RE = re.compile(
     r"^/api/v1/(?:"
     r"audits/[^/]+/rules/[^/]+/evidence"
     r"|audits/[^/]+/evidence"
+    r"|audits/[^/]+/upload-intents/[^/]+/finalize"
+    r"|tasks/[^/]+/proof-evidence"
     r"|admin/checklists/[^/]+/versions/[^/]+/rules/[^/]+/reference-image"
     r")$"
 )
@@ -227,8 +234,15 @@ def create_app(
     application.include_router(admin_checklists_router)
     application.include_router(reference_images_router)
     application.include_router(audits_router)
+    application.include_router(audits_b3_router)
+    application.include_router(audits_scoring_router)
+    application.include_router(tasks_router)
     application.include_router(reviews_router)
     application.include_router(evidence_router)
+    application.include_router(notifications_router)
+    application.include_router(jobs_b3_router)
+    application.include_router(analytics_router)
+    application.include_router(reports_router)
     return application
 
 

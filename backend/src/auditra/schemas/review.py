@@ -19,6 +19,9 @@ AuditStatus = Literal[
     "retake_requested",
     "resubmitted",
     "review_completed",
+    "correction_open",
+    "closed",
+    "superseded",
 ]
 DecisionType = Literal[
     "confirm_ai",
@@ -53,6 +56,7 @@ class CreateAuditAssignmentRequest(BaseModel):
     checklist_version: str = Field(min_length=1, max_length=32)
     assigned_auditor_user_id: str = Field(min_length=1, max_length=64)
     due_at: datetime
+    lifecycle_version: Literal["v2", "v3"] | None = None
 
 
 class ReviseDeadlineRequest(BaseModel):
@@ -285,6 +289,8 @@ class AuditSummaryDto(BaseModel):
     assigned_dealer_user_id: str | None = None
     assigned_dealer_name: str | None = None
     status: AuditStatus
+    lifecycle_version: str = "v2"
+    revision: int = 1
     due_at: datetime
     active_retake_due_at: datetime | None = None
     is_overdue: bool

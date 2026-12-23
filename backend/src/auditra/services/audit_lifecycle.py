@@ -38,16 +38,24 @@ from auditra.services.vision_boundary import BoundingRegion, QualityWarning
 from auditra.vision.contracts import ProcessingStatus, ProposedOutcome
 
 ALLOWED_AUDIT_TRANSITIONS: dict[str, frozenset[str]] = {
-    "assigned": frozenset({"in_progress", "submitted"}),
-    "in_progress": frozenset({"submitted"}),
-    "submitted": frozenset({"in_review", "retake_requested", "review_completed"}),
-    "in_review": frozenset({"retake_requested", "review_completed"}),
-    "retake_requested": frozenset({"resubmitted"}),
-    "resubmitted": frozenset({"in_review", "retake_requested", "review_completed"}),
+    "assigned": frozenset({"in_progress", "submitted", "superseded"}),
+    "in_progress": frozenset({"submitted", "superseded"}),
+    "submitted": frozenset({"in_review", "retake_requested", "review_completed", "correction_open", "closed", "superseded"}),
+    "in_review": frozenset({"retake_requested", "review_completed", "correction_open", "closed", "superseded"}),
+    "retake_requested": frozenset({"resubmitted", "superseded"}),
+    "resubmitted": frozenset({"in_review", "retake_requested", "review_completed", "correction_open", "closed", "superseded"}),
     "review_completed": frozenset(),
+    "correction_open": frozenset({"closed"}),
+    "closed": frozenset(),
+    "superseded": frozenset(),
 }
 
 _OVERDUE_ELIGIBLE_STATUSES = frozenset({"assigned", "in_progress", "retake_requested"})
+
+
+def utc_now() -> datetime:
+    """Return current UTC timestamp (monkeypatchable in time-boundary tests)."""
+    return datetime.now(timezone.utc)
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -60,7 +68,7 @@ def compute_is_overdue(audit: Audit, *, now: datetime | None = None) -> bool:
     """Dynamically derive overdue flag without modifying `audit.status`."""
     if audit.status not in _OVERDUE_ELIGIBLE_STATUSES:
         return False
-    ts = now or datetime.now(timezone.utc)
+    ts = now or utc_now()
     effective_deadline = audit.active_retake_due_at or audit.due_at
     return ts > _as_utc(effective_deadline)
 
@@ -369,6 +377,8 @@ def build_audit_summary_dto(session: Session, audit: Audit) -> AuditSummaryDto:
         assigned_dealer_user_id=dealer_id,
         assigned_dealer_name=dealer_name,
         status=audit.status,  # type: ignore[arg-type]
+        lifecycle_version=getattr(audit, "lifecycle_version", "v2"),
+        revision=getattr(audit, "revision", 1),
         due_at=audit.due_at,
         active_retake_due_at=audit.active_retake_due_at,
         is_overdue=compute_is_overdue(audit),
@@ -435,7 +445,8 @@ def build_audit_detail_dto(
     )
     user_ids = {r.requested_by for r in retake_rows}
     approved_rows: list[HumanReviewDecision] = []
-    if audit.status == "review_completed":
+    expose_approved = audit.status in {"review_completed", "correction_open", "closed"}
+    if expose_approved:
         approved_rows = (
             session.execute(
                 select(HumanReviewDecision)
@@ -455,9 +466,8 @@ def build_audit_detail_dto(
         for acct in session.execute(select(Account).where(Account.user_id.in_(user_ids))).scalars():
             name_map[acct.user_id] = acct.full_name
 
-    # Dealers only see approved human outcomes and summary note once review_completed.
-    expose_approved = audit.status == "review_completed"
-    if viewer_role == "DEALER" and audit.status != "review_completed":
+    # Dealers only see approved human outcomes and summary note once baseline/review is completed.
+    if viewer_role == "DEALER" and audit.status not in {"review_completed", "correction_open", "closed"}:
         expose_approved = False
 
     return AuditDetailDto(

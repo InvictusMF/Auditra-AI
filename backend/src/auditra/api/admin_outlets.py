@@ -311,7 +311,7 @@ def archive_outlet(
             .select_from(Audit)
             .where(
                 Audit.outlet_id == outlet_id,
-                Audit.status != "review_completed",
+                Audit.status.notin_(("review_completed", "closed", "superseded")),
             )
         )
         or 0
