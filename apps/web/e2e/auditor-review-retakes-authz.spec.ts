@@ -27,14 +27,15 @@ test.describe("Scenarios 4-9: Auditor Review, Overlays, Race Guards, Provider Fa
     await expect(page).toHaveURL(/\/auditor\/audits\/aud_test_submitted$/);
 
     // Valid region renders, invalid inverted region is suppressed
-    await expect(page.getByText("Obstructing boxes")).toBeVisible();
+    const overlayLayer = page.getByLabel("Validated bounding region overlays");
+    await expect(overlayLayer.getByText("Obstructing boxes")).toBeVisible();
     await expect(page.getByText("Invalid inverted box")).toHaveCount(0);
 
-    // Toggle overlay Off and On
+    // Toggle overlay Off and On (text alternative remains accessible)
     await page.getByRole("button", { name: /Overlay labels:/ }).click();
-    await expect(page.getByText("Obstructing boxes")).toHaveCount(0);
+    await expect(overlayLayer).toHaveCount(0);
     await page.getByRole("button", { name: /Overlay labels:/ }).click();
-    await expect(page.getByText("Obstructing boxes")).toBeVisible();
+    await expect(overlayLayer.getByText("Obstructing boxes")).toBeVisible();
 
     // Trigger check finding on rule 1 (delayed), immediately switch to rule 2 -> rule 2 stays provider_unavailable
     await page.getByRole("button", { name: "Check finding" }).click();

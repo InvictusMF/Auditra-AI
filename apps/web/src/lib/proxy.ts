@@ -8,14 +8,67 @@ const ALLOWED_V1_PREFIXES = [
   "audits",
   "evidence",
   "reference-images",
+  "tasks",
+  "analytics",
+  "notifications",
+  "reports",
+  "jobs",
 ] as const;
 
 const PROXY_DEFAULT_TIMEOUT_MS = 30_000;
 const PROXY_UPLOAD_TIMEOUT_MS = 60_000;
+const SAFE_ATTACHMENT_NAME_RE = /[^A-Za-z0-9._-]+/g;
 
 export type UpstreamResolution =
-  | { ok: true; url: string; normalizedPath: string; isBinaryMedia: boolean }
+  | {
+      ok: true;
+      url: string;
+      normalizedPath: string;
+      isBinaryMedia: boolean;
+      isReportDownload: boolean;
+    }
   | { ok: false; status: number; code: string; message: string };
+
+export function sanitizeContentDispositionFilename(
+  headerValue: string | null,
+  fallback: string = "auditra-report.pdf",
+): string {
+  const safeFallback =
+    fallback.replace(SAFE_ATTACHMENT_NAME_RE, "-").replace(/^-+|-+$/g, "") ||
+    "auditra-report.pdf";
+  if (!headerValue) {
+    return safeFallback;
+  }
+  const starMatch = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(headerValue);
+  let candidate = "";
+  if (starMatch?.[1]) {
+    try {
+      candidate = decodeURIComponent(starMatch[1].trim());
+    } catch {
+      candidate = "";
+    }
+  }
+  if (!candidate) {
+    const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(headerValue);
+    const bareMatch = /filename\s*=\s*([^;\s]+)/i.exec(headerValue);
+    candidate = (quotedMatch?.[1] ?? bareMatch?.[1] ?? "").trim();
+  }
+  // Strip any path segments, control characters, quotes, or semicolons.
+  const base = candidate.split(/[/\\]/).pop() ?? "";
+  const cleaned = base
+    .replace(/[\r\n\0"]/g, "")
+    .replace(SAFE_ATTACHMENT_NAME_RE, "-")
+    .replace(/^\.+/, "")
+    .replace(/-+/g, "-")
+    .slice(0, 120);
+  if (!cleaned) {
+    return safeFallback;
+  }
+  if (safeFallback.toLowerCase().endsWith(".pdf") && !cleaned.toLowerCase().endsWith(".pdf")) {
+    return `${cleaned}.pdf`;
+  }
+  return cleaned;
+}
 
 export function resolveConfiguredBackendBaseUrl(
   override?: string,
@@ -153,16 +206,20 @@ export function resolveUpstreamTarget(
     };
   }
 
+  const isReportDownload =
+    /^\/api\/v1\/reports\/[^/]+\/download$/.test(normalizedPath);
   const isBinaryMedia =
-    normalizedPath.endsWith("/file") &&
-    (normalizedPath.startsWith("/api/v1/evidence/") ||
-      normalizedPath.startsWith("/api/v1/reference-images/"));
+    isReportDownload ||
+    (normalizedPath.endsWith("/file") &&
+      (normalizedPath.startsWith("/api/v1/evidence/") ||
+        normalizedPath.startsWith("/api/v1/reference-images/")));
 
   return {
     ok: true,
     url: `${backendBaseUrl}${normalizedPath}${search}`,
     normalizedPath,
     isBinaryMedia,
+    isReportDownload,
   };
 }
 
@@ -310,6 +367,14 @@ export async function forwardProxyRequest(
   if (csrfToken) {
     forwardHeaders.set("X-CSRF-Token", csrfToken);
   }
+  const ifMatch = request.headers.get("if-match");
+  if (ifMatch) {
+    forwardHeaders.set("If-Match", ifMatch);
+  }
+  const idempotencyKey = request.headers.get("idempotency-key");
+  if (idempotencyKey) {
+    forwardHeaders.set("Idempotency-Key", idempotencyKey);
+  }
   const filteredCookie = filterAuditraCookies(request.headers.get("cookie"));
   if (filteredCookie) {
     forwardHeaders.set("Cookie", filteredCookie);
@@ -318,7 +383,11 @@ export async function forwardProxyRequest(
   const isUpload =
     request.method === "POST" &&
     (resolved.normalizedPath.endsWith("/evidence") ||
-      resolved.normalizedPath.endsWith("/reference-image"));
+      resolved.normalizedPath.endsWith("/proof-evidence") ||
+      resolved.normalizedPath.endsWith("/finalize") ||
+      resolved.normalizedPath.endsWith("/reference-image") ||
+      resolved.normalizedPath.endsWith("/checklists/import") ||
+      resolved.normalizedPath.endsWith("/checklists/import/preview"));
   const timeoutMs =
     options.timeoutMs ??
     (isUpload ? PROXY_UPLOAD_TIMEOUT_MS : PROXY_DEFAULT_TIMEOUT_MS);
@@ -377,6 +446,14 @@ export async function forwardProxyRequest(
     if (retryAfter) {
       responseHeaders.set("Retry-After", retryAfter);
     }
+    const etag = upstreamRes.headers.get("etag");
+    if (etag) {
+      responseHeaders.set("ETag", etag);
+    }
+    const idempotentReplay = upstreamRes.headers.get("x-idempotent-replay");
+    if (idempotentReplay) {
+      responseHeaders.set("X-Idempotent-Replay", idempotentReplay);
+    }
 
     if (resolved.isBinaryMedia) {
       responseHeaders.set("Cache-Control", "private, no-store");
@@ -384,6 +461,16 @@ export async function forwardProxyRequest(
       const contentLengthHeader = upstreamRes.headers.get("content-length");
       if (contentLengthHeader) {
         responseHeaders.set("Content-Length", contentLengthHeader);
+      }
+      if (resolved.isReportDownload && upstreamRes.ok) {
+        const safeName = sanitizeContentDispositionFilename(
+          upstreamRes.headers.get("content-disposition"),
+          "auditra-report.pdf",
+        );
+        responseHeaders.set(
+          "Content-Disposition",
+          `attachment; filename="${safeName}"`,
+        );
       }
     } else {
       responseHeaders.set("Cache-Control", "no-store");

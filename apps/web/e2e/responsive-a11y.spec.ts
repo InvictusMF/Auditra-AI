@@ -98,7 +98,7 @@ test.describe("Responsive Viewports (360, 375, 768, 1366, 1920), Keyboard Naviga
     // 4. Auditor workspace at 768px, 1366px, and 1920px with bounding overlay + decision controls
     await signInAs(page, "auditor@test.auditra.local", "AuditorTestPassword!9");
     await page.goto("/auditor/audits/aud_test_submitted");
-    await expect(page.getByText("Obstructing boxes")).toBeVisible();
+    await expect(page.getByText("Obstructing boxes", { exact: true })).toBeVisible();
 
     for (const width of [768, 1366, 1920]) {
       await page.setViewportSize({ width, height: 1080 });

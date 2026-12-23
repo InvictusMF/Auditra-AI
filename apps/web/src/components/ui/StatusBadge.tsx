@@ -24,6 +24,12 @@ import type {
   RuleSeverity,
 } from "@/lib/contracts-b2";
 
+import type {
+  CorrectiveTaskStatus,
+  NotificationPriority,
+  VerificationMode,
+} from "@/lib/contracts-b3";
+
 type BadgeTone =
   | "neutral"
   | "info"
@@ -72,7 +78,10 @@ const AUDIT_STATUS_META: Record<
   in_review: { label: "In Review", tone: "info" },
   retake_requested: { label: "Retake Requested", tone: "warning" },
   resubmitted: { label: "Resubmitted", tone: "accent" },
-  review_completed: { label: "Review Completed", tone: "success" },
+  review_completed: { label: "Review Completed (Legacy)", tone: "success" },
+  correction_open: { label: "Correction Open", tone: "warning" },
+  closed: { label: "Closed", tone: "success" },
+  superseded: { label: "Superseded (T=0)", tone: "neutral" },
 };
 
 export function AuditStatusBadge({ status }: { status: AuditStatus | string }) {
@@ -86,10 +95,12 @@ export function AuditStatusBadge({ status }: { status: AuditStatus | string }) {
       tone={meta.tone}
       label={meta.label}
       icon={
-        status === "review_completed" ? (
+        status === "review_completed" || status === "closed" ? (
           <CheckCircle size={13} weight="bold" aria-hidden="true" />
-        ) : status === "retake_requested" ? (
+        ) : status === "retake_requested" || status === "correction_open" ? (
           <Warning size={13} weight="bold" aria-hidden="true" />
+        ) : status === "superseded" ? (
+          <Archive size={13} weight="bold" aria-hidden="true" />
         ) : status === "submitted" || status === "resubmitted" ? (
           <PaperPlaneTilt size={13} weight="bold" aria-hidden="true" />
         ) : status === "in_review" ? (
@@ -100,6 +111,72 @@ export function AuditStatusBadge({ status }: { status: AuditStatus | string }) {
       }
     />
   );
+}
+
+export function CorrectiveTaskStatusBadge({
+  status,
+}: {
+  status: CorrectiveTaskStatus | string;
+}) {
+  const meta: Record<string, { label: string; tone: BadgeTone }> = {
+    open: { label: "Open", tone: "warning" },
+    in_progress: { label: "In Progress", tone: "info" },
+    awaiting_verification: { label: "Awaiting Verification", tone: "accent" },
+    resolved: { label: "Resolved", tone: "success" },
+  };
+  const cfg = meta[status] ?? { label: status, tone: "neutral" as BadgeTone };
+  return (
+    <StatusBadge
+      tone={cfg.tone}
+      label={cfg.label}
+      icon={
+        status === "resolved" ? (
+          <CheckCircle size={13} weight="bold" aria-hidden="true" />
+        ) : status === "awaiting_verification" ? (
+          <Hourglass size={13} weight="bold" aria-hidden="true" />
+        ) : (
+          <Clock size={13} weight="bold" aria-hidden="true" />
+        )
+      }
+    />
+  );
+}
+
+export function VerificationModeBadge({
+  mode,
+}: {
+  mode: VerificationMode | string | null | undefined;
+}) {
+  if (mode === "manual_only") {
+    return (
+      <StatusBadge
+        tone="neutral"
+        label="Manual Only"
+        icon={<UserCheck size={13} weight="bold" aria-hidden="true" />}
+      />
+    );
+  }
+  if (mode === "mixed") {
+    return <StatusBadge tone="info" label="Assisted (Mixed)" />;
+  }
+  return <StatusBadge tone="accent" label="Visual Assisted" />;
+}
+
+export function NotificationPriorityBadge({
+  priority,
+}: {
+  priority: NotificationPriority | string;
+}) {
+  if (priority === "critical") {
+    return <StatusBadge tone="danger" label="Critical" />;
+  }
+  if (priority === "high") {
+    return <StatusBadge tone="warning" label="High" />;
+  }
+  if (priority === "low") {
+    return <StatusBadge tone="neutral" label="Info" />;
+  }
+  return <StatusBadge tone="info" label="Normal" />;
 }
 
 export function OverdueBadge() {

@@ -1,5 +1,10 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
+import {
+  createBatch3State,
+  handleBatch3Route,
+  seedBatch3AuditsIntoState,
+} from "./stub-b3-handler.mjs";
 
 // Minimal valid 2x2 PNG bytes for synthetic test images (never imported in src/).
 const VALID_PNG_BYTES = Buffer.from(
@@ -394,6 +399,8 @@ function createInitialState() {
 }
 
 let state = createInitialState();
+let b3State = createBatch3State();
+seedBatch3AuditsIntoState(state, b3State);
 
 function snapshotChecklistRules(checklistId, version) {
   const ver = state.checklists[checklistId]?.versions[version];
@@ -563,6 +570,8 @@ function buildAuditSummary(aud) {
     assigned_dealer_user_id: outlet?.assigned_dealer_user_id ?? null,
     assigned_dealer_name: dealer?.full_name ?? null,
     status: aud.status,
+    lifecycle_version: aud.lifecycle_version ?? "v2",
+    revision: aud.revision ?? 1,
     due_at: aud.due_at,
     active_retake_due_at: aud.active_retake_due_at,
     is_overdue: computeIsOverdue(aud),
@@ -631,6 +640,8 @@ const server = http.createServer(async (req, res) => {
   // Test harness reset & simulation controls (never present in production backend)
   if (method === "POST" && pathname === "/__test/reset") {
     state = createInitialState();
+    b3State = createBatch3State();
+    seedBatch3AuditsIntoState(state, b3State);
     for (const aud of Object.values(state.audits)) {
       if (!aud.rules) {
         aud.rules = snapshotChecklistRules(
@@ -771,6 +782,24 @@ const server = http.createServer(async (req, res) => {
       sendError(res, 403, "CSRF_INVALID", "Invalid or missing CSRF token.");
       return;
     }
+  }
+
+  // Batch 3 stateful handler
+  const handledB3 = await handleBatch3Route({
+    req,
+    res,
+    pathname,
+    reqUrl,
+    method,
+    auth,
+    coreState: state,
+    b3State,
+    sendJson,
+    sendError,
+    readJsonBody,
+  });
+  if (handledB3) {
+    return;
   }
 
   if (method === "POST" && pathname === "/api/v1/auth/logout") {

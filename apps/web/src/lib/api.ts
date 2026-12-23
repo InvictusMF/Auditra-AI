@@ -165,6 +165,26 @@ export function clearApiAuthHooks(): void {
   csrfRefreshInFlight = null;
 }
 
+export function getRegisteredCsrfToken(): string | null {
+  return authHooks?.getCsrfToken() ?? null;
+}
+
+export function notifyRegisteredSessionExpired(): void {
+  authHooks?.onSessionExpired();
+}
+
+export async function refreshRegisteredCsrfToken(): Promise<void> {
+  if (!authHooks) {
+    return;
+  }
+  if (!csrfRefreshInFlight) {
+    csrfRefreshInFlight = authHooks.onCsrfErrorRefresh().finally(() => {
+      csrfRefreshInFlight = null;
+    });
+  }
+  await csrfRefreshInFlight;
+}
+
 export function getApiBaseUrl(): string {
   if (typeof window !== "undefined") {
     return `${window.location.origin}${PROXY_PREFIX}`;

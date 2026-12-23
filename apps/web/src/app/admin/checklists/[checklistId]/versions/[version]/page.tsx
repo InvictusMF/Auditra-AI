@@ -15,6 +15,7 @@ import {
   Trash,
   UploadSimple,
 } from "@phosphor-icons/react";
+import { ChecklistVersionDiffPanel } from "@/components/admin/ChecklistVersionDiffPanel";
 import { AppShell } from "@/components/shell/AppShell";
 import { ChecklistRuleCard } from "@/components/shared/ChecklistRuleCard";
 import { PrivateImage } from "@/components/shared/PrivateImage";
@@ -766,6 +767,10 @@ export default function ChecklistVersionBuilderPage({
                   </div>
                 )}
               </section>
+              <ChecklistVersionDiffPanel
+                checklistId={checklistId}
+                currentVersion={version}
+              />
             </>
           )}
         </div>
