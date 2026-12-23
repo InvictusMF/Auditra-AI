@@ -174,7 +174,7 @@ Run backend tests only against disposable `_test` databases (`AUDITRA_TEST_DATAB
 - **Backend (`backend/`):** `uv run pytest -v` · `uv run python -c "import auditra.vision.contracts as c; print(c.AnalysisJobInput.__name__)"`
 - **Frontend (`apps/web/`):** `npm.cmd test; npm.cmd run lint; npm.cmd run typecheck; npm.cmd run build` · `npm.cmd run test:e2e` *(Playwright + `axe-core` against `tests/stub-upstream.mjs`)*
 
-**Privacy boundaries:** Private evidence streams only via authenticated `private, no-store` routes without public URLs. Only the historical offline evaluation set received one-off face/EXIF redaction; **runtime uploads are sent to Gemini unredacted** when `AUDITRA_GEMINI_API_KEY` is configured.
+**Privacy boundaries:** Private evidence streams only via authenticated `private, no-store` routes without public URLs. In Batch 3 `v3` audits, `privacy_pipeline` enforces zero raw-image dispatch fallback: before any image leaves for Gemini, active consent, EXIF/GPS/XMP stripping, opaque local region masking or explicit local clearance, and SHA-256 verification are required (otherwise the worker completes with `needs_review`, zero Gemini calls, and `error_code = null`). Legacy `v2` compatibility and offline evaluation remain separate.
 
 **Docs:** [`backend/README.md`](backend/README.md) · [`apps/web/README.md`](apps/web/README.md) · [`docs/development.md`](docs/development.md) · [`docs/ai-vision-architecture.md`](docs/ai-vision-architecture.md) · [`contracts/batch-2/README.md`](contracts/batch-2/README.md) · [`contracts/batch-3/README.md`](contracts/batch-3/README.md) · [`docs/reports/batch-3-verification.md`](docs/reports/batch-3-verification.md)
 
