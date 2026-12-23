@@ -33,8 +33,14 @@ export const AUDIT_STATUSES = [
   "retake_requested",
   "resubmitted",
   "review_completed",
+  "correction_open",
+  "closed",
+  "superseded",
 ] as const;
 export type AuditStatus = (typeof AUDIT_STATUSES)[number];
+
+export const LIFECYCLE_VERSIONS = ["v2", "v3"] as const;
+export type LifecycleVersion = (typeof LIFECYCLE_VERSIONS)[number];
 
 export const DECISION_TYPES = [
   "confirm_ai",
@@ -177,6 +183,8 @@ export interface AuditSummaryDto {
   assigned_dealer_user_id: string | null;
   assigned_dealer_name: string | null;
   status: AuditStatus;
+  lifecycle_version?: LifecycleVersion;
+  revision?: number;
   due_at: string;
   active_retake_due_at: string | null;
   is_overdue: boolean;
@@ -970,6 +978,10 @@ export function parseAuditSummary(raw: unknown): AuditSummaryDto | null {
     assigned_dealer_user_id: asOptionalString(raw.assigned_dealer_user_id),
     assigned_dealer_name: asOptionalString(raw.assigned_dealer_name),
     status: raw.status,
+    lifecycle_version: isOneOf(raw.lifecycle_version, LIFECYCLE_VERSIONS)
+      ? raw.lifecycle_version
+      : "v2",
+    revision: asPositiveInt(raw.revision) ?? 1,
     due_at: dueAt,
     active_retake_due_at: activeRetakeDueAt,
     is_overdue: serverOverdue,
@@ -1139,11 +1151,13 @@ export function parseAuditDetail(raw: unknown): AuditDetailDto | null {
         .filter((x): x is RetakeRequestDto => x !== null)
     : [];
 
-  // Dealer should only ever receive approved outcomes after review_completed;
-  // fail closed on UI side too by ignoring approved_outcomes if not review_completed.
+  // Preserve approved outcomes for completed legacy reviews and Batch 3 baseline/closed audits.
+  const canShowApprovedOutcomes =
+    summary.status === "review_completed" ||
+    summary.status === "correction_open" ||
+    summary.status === "closed";
   const approvedOutcomes =
-    summary.status === "review_completed" &&
-    Array.isArray(raw.approved_outcomes)
+    canShowApprovedOutcomes && Array.isArray(raw.approved_outcomes)
       ? raw.approved_outcomes
           .map(parseHumanDecision)
           .filter((x): x is HumanDecisionDto => x !== null)
@@ -1159,10 +1173,9 @@ export function parseAuditDetail(raw: unknown): AuditDetailDto | null {
     latest_submission: latestSubmission,
     retakes,
     approved_outcomes: approvedOutcomes,
-    summary_note:
-      summary.status === "review_completed"
-        ? asOptionalString(raw.summary_note)
-        : null,
+    summary_note: canShowApprovedOutcomes
+      ? asOptionalString(raw.summary_note)
+      : null,
   };
 }
 

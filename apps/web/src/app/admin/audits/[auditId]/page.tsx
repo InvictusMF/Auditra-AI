@@ -1,8 +1,12 @@
 "use client";
 
 import { use, useCallback, useEffect, useState } from "react";
-import { Calendar, Eye, Lock, UserSwitch } from "@phosphor-icons/react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Calendar, Eye, Lock, Swap, UserSwitch } from "@phosphor-icons/react";
 import { AppShell } from "@/components/shell/AppShell";
+import { AuditJobsPanel } from "@/components/shared/AuditJobsPanel";
+import { AuditReportsPanel } from "@/components/shared/AuditReportsPanel";
 import { ChecklistRuleCard } from "@/components/shared/ChecklistRuleCard";
 import { PrivateImage } from "@/components/shared/PrivateImage";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -23,6 +27,7 @@ import {
   reassignAuditAuditor,
   reviseAuditDeadline,
 } from "@/lib/api";
+import { createIdempotencyKey, supersedeUnscorableAudit } from "@/lib/api-b3";
 import { useRoleGuard } from "@/lib/auth-context";
 import type {
   AuditDetailDto,
@@ -31,6 +36,7 @@ import type {
   AuthAccount,
 } from "@/lib/contracts-b2";
 import {
+  defaultFutureIstInput,
   formatIstDateTime,
   formatIstInputValue,
   isAuditOverdue,
@@ -44,6 +50,7 @@ export default function AdminAuditOversightPage({
   params: Promise<{ auditId: string }>;
 }) {
   const { auditId } = use(params);
+  const router = useRouter();
   const { ready, account } = useRoleGuard(["ADMIN"]);
 
   const [audit, setAudit] = useState<AuditDetailDto | null>(null);
@@ -73,6 +80,14 @@ export default function AdminAuditOversightPage({
   const [reassignFormError, setReassignFormError] = useState<string | null>(
     null,
   );
+
+  // Supersede T=0 unscorable audit dialog
+  const [supersedeOpen, setSupersedeOpen] = useState(false);
+  const [supersedeReason, setSupersedeReason] = useState("");
+  const [supersedeDueIst, setSupersedeDueIst] = useState(() => defaultFutureIstInput(72));
+  const [supersedeBusy, setSupersedeBusy] = useState(false);
+  const [supersedeError, setSupersedeError] = useState<string | null>(null);
+  const [supersedeIdemKey, setSupersedeIdemKey] = useState(() => createIdempotencyKey("sup"));
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -199,6 +214,43 @@ export default function AdminAuditOversightPage({
       </main>
     );
   }
+
+  const handleSupersedeAudit = async () => {
+    if (!audit || supersedeBusy) {
+      return;
+    }
+    const utcDue = parseIstInputToUtcIso(supersedeDueIst);
+    if (!utcDue || !isFutureIstInput(supersedeDueIst)) {
+      setSupersedeError("Enter a valid future replacement deadline in IST.");
+      return;
+    }
+    if (supersedeReason.trim().length < 5) {
+      setSupersedeError("Provide a reason of at least 5 characters.");
+      return;
+    }
+    setSupersedeBusy(true);
+    setSupersedeError(null);
+    const res = await supersedeUnscorableAudit({
+      auditId: audit.audit_id,
+      reason: supersedeReason.trim(),
+      newDueAtUtc: utcDue,
+      ifMatchRevision: audit.revision ?? 1,
+      idempotencyKey: supersedeIdemKey,
+    });
+    setSupersedeBusy(false);
+    if (res.kind === "ok") {
+      setSupersedeOpen(false);
+      setActionNotice(
+        `Audit superseded. Linked replacement audit ${res.payload.replacement_audit_id} created.`,
+      );
+      router.push(`/admin/audits/${encodeURIComponent(res.payload.replacement_audit_id)}`);
+      return;
+    }
+    setSupersedeError(res.message);
+    if (res.kind === "http_error" && (res.category === "stale_revision" || res.category === "idempotency_conflict")) {
+      void loadAll();
+    }
+  };
 
   return (
     <AppShell
@@ -428,6 +480,47 @@ export default function AdminAuditOversightPage({
             </div>
           </section>
 
+          {/* Reports & Jobs (Read-Only Oversight) */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-900">
+                Reports, Jobs & Replacement Controls
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href={`/tasks?audit_id=${encodeURIComponent(audit.audit_id)}`}
+                  className="inline-flex min-h-[36px] items-center rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  View Corrective Tasks
+                </Link>
+                {audit.lifecycle_version === "v3" &&
+                  audit.status !== "closed" &&
+                  audit.status !== "superseded" &&
+                  audit.status !== "correction_open" &&
+                  audit.status !== "review_completed" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSupersedeError(null);
+                        setSupersedeIdemKey(createIdempotencyKey("sup"));
+                        setSupersedeOpen(true);
+                      }}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-950 hover:bg-amber-100"
+                    >
+                      <Swap size={14} weight="bold" aria-hidden="true" />
+                      <span>Replace Unscorable (T=0)</span>
+                    </button>
+                  )}
+              </div>
+            </div>
+            <AuditReportsPanel
+              auditId={audit.audit_id}
+              role="ADMIN"
+              auditStatus={audit.status}
+            />
+            <AuditJobsPanel auditId={audit.audit_id} />
+          </div>
+
           {/* Chronological Audit History */}
           <section className="space-y-3">
             <h2 className="text-base font-semibold text-slate-900">
@@ -573,6 +666,59 @@ export default function AdminAuditOversightPage({
               onChange={(e) => setReassignReason(e.target.value)}
               placeholder="Regional auditor coverage rebalancing"
               disabled={reassignBusy}
+              className={INPUT_BASE_CLASS}
+            />
+          </FormField>
+        </div>
+      </ConfirmDialog>
+
+      {/* Replace Unscorable (T=0) Audit Dialog */}
+      <ConfirmDialog
+        open={supersedeOpen}
+        title="Replace unscorable (T=0) audit"
+        description="Marks this audit as superseded and atomically creates a linked replacement v3 audit. Scorable audits (T > 0) are rejected by the server."
+        confirmLabel="Supersede & Replace"
+        tone="danger"
+        busy={supersedeBusy}
+        onConfirm={() => void handleSupersedeAudit()}
+        onCancel={() => {
+          if (!supersedeBusy) {
+            setSupersedeOpen(false);
+          }
+        }}
+      >
+        <div className="space-y-3">
+          {supersedeError && (
+            <ErrorAlert title="Unable to supersede audit" message={supersedeError} />
+          )}
+          <FormField
+            id="supersede-due-ist"
+            label="Replacement deadline — IST (Asia/Kolkata)"
+            required
+          >
+            <input
+              id="supersede-due-ist"
+              type="datetime-local"
+              value={supersedeDueIst}
+              onChange={(e) => {
+                setSupersedeDueIst(e.target.value);
+                setSupersedeIdemKey(createIdempotencyKey("sup"));
+              }}
+              disabled={supersedeBusy}
+              className={INPUT_BASE_CLASS}
+            />
+          </FormField>
+          <FormField id="supersede-reason" label="Replacement reason" required>
+            <textarea
+              id="supersede-reason"
+              rows={2}
+              value={supersedeReason}
+              onChange={(e) => {
+                setSupersedeReason(e.target.value);
+                setSupersedeIdemKey(createIdempotencyKey("sup"));
+              }}
+              placeholder="All checklist items approved N/A (T=0 unscorable)"
+              disabled={supersedeBusy}
               className={INPUT_BASE_CLASS}
             />
           </FormField>

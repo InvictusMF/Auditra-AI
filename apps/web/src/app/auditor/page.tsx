@@ -14,6 +14,7 @@ import {
   StatusBadge,
 } from "@/components/ui/StatusBadge";
 import { listAudits } from "@/lib/api";
+import { sortAuditorQueue } from "@/lib/audit-b3-helpers";
 import { useRoleGuard } from "@/lib/auth-context";
 import type {
   AuditStatus,
@@ -74,15 +75,10 @@ export default function AuditorDashboardPage() {
     );
   }
 
-  const sortedItems = [...(data?.items ?? [])].sort((a, b) => {
-    if (sortBy === "status") {
-      return a.status.localeCompare(b.status);
-    }
-    return (
-      Date.parse(a.active_retake_due_at ?? a.due_at) -
-      Date.parse(b.active_retake_due_at ?? b.due_at)
-    );
-  });
+  const sortedItems =
+    sortBy === "status"
+      ? [...(data?.items ?? [])].sort((a, b) => a.status.localeCompare(b.status))
+      : sortAuditorQueue(data?.items ?? []);
 
   const pendingReviews = sortedItems.filter(
     (a) =>
@@ -95,10 +91,15 @@ export default function AuditorDashboardPage() {
       a.status !== "submitted" &&
       a.status !== "in_review" &&
       a.status !== "resubmitted" &&
-      a.status !== "review_completed",
+      a.status !== "review_completed" &&
+      a.status !== "closed" &&
+      a.status !== "superseded",
   );
   const completedReviews = sortedItems.filter(
-    (a) => a.status === "review_completed",
+    (a) =>
+      a.status === "review_completed" ||
+      a.status === "closed" ||
+      a.status === "superseded",
   );
 
   const renderAuditRow = (audit: AuditSummaryDto) => {

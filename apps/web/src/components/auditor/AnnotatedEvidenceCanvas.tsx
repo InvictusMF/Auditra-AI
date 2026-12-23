@@ -65,6 +65,7 @@ export function AnnotatedEvidenceCanvas({
   >({ status: "idle" });
 
   const [isZoomOpen, setIsZoomOpen] = useState(false);
+  const [suppressedKeys, setSuppressedKeys] = useState<string[]>([]);
   const [naturalDims, setNaturalDims] = useState<{ w: number; h: number } | null>(
     null,
   );
@@ -251,8 +252,18 @@ export function AnnotatedEvidenceCanvas({
         activeEvidence.evidence_id,
       );
 
+  const visibleRegions = validRegions.filter(
+    (reg, idx) => !suppressedKeys.includes(`${reg.evidence_id}-${idx}-${reg.label}`),
+  );
+
+  const toggleSuppressRegion = (key: string) => {
+    setSuppressedKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  };
+
   const renderOverlayBoxes = (rect: RenderedImageRect | null) => {
-    if (!showOverlay || !rect || validRegions.length === 0) {
+    if (!showOverlay || !rect || visibleRegions.length === 0) {
       return null;
     }
     return (
@@ -260,7 +271,7 @@ export function AnnotatedEvidenceCanvas({
         aria-label="Validated bounding region overlays"
         className="pointer-events-none absolute inset-0"
       >
-        {validRegions.map((reg, idx) => {
+        {visibleRegions.map((reg, idx) => {
           const px = projectRegionToPixels(reg, rect);
           return (
             <div
@@ -437,10 +448,44 @@ export function AnnotatedEvidenceCanvas({
         <div>
           <dt className="font-medium text-slate-500">Valid Overlays</dt>
           <dd className="font-mono text-slate-800">
-            {validRegions.length} on this photo
+            {visibleRegions.length}/{validRegions.length} visible on this photo
           </dd>
         </div>
       </dl>
+
+      {validRegions.length > 0 && !isHistorical && (
+        <div className="space-y-1.5 border-t border-slate-100 pt-3">
+          <p className="text-xs font-medium text-slate-700">
+            Overlay region text alternative &amp; box suppression
+          </p>
+          <ul className="space-y-1 text-xs">
+            {validRegions.map((reg, idx) => {
+              const key = `${reg.evidence_id}-${idx}-${reg.label}`;
+              const hidden = suppressedKeys.includes(key);
+              return (
+                <li
+                  key={key}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                >
+                  <span className={hidden ? "text-slate-400 line-through" : "text-slate-800"}>
+                    {reg.label}{" "}
+                    <span className="font-mono text-[11px] text-slate-500">
+                      [{reg.x_min.toFixed(2)}, {reg.y_min.toFixed(2)} → {reg.x_max.toFixed(2)}, {reg.y_max.toFixed(2)}]
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleSuppressRegion(key)}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    {hidden ? "Restore box" : "Suppress box"}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {/* Fullscreen Zoom Modal */}
       {isZoomOpen && imageState.status === "loaded" && (

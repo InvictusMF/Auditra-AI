@@ -15,6 +15,7 @@ import {
   XCircle,
 } from "@phosphor-icons/react";
 import { AnnotatedEvidenceCanvas } from "@/components/auditor/AnnotatedEvidenceCanvas";
+import { AuditorV3Panel } from "@/components/auditor/AuditorV3Panel";
 import { ProcessingStatusBadge } from "@/components/AnalysisStatus";
 import { AppShell } from "@/components/shell/AppShell";
 import { PrivateImage } from "@/components/shared/PrivateImage";
@@ -647,7 +648,8 @@ export default function AuditorReviewDetailPage({
               </span>
             </div>
 
-            {workspace.audit.status !== "review_completed" && (
+            {workspace.audit.lifecycle_version !== "v3" &&
+              workspace.audit.status !== "review_completed" && (
               <div className="flex flex-wrap items-center gap-3">
                 {!reviewCompletionCheck.allowed &&
                   reviewCompletionCheck.reasons[0] && (
@@ -666,7 +668,24 @@ export default function AuditorReviewDetailPage({
                 </button>
               </div>
             )}
+            {workspace.audit.lifecycle_version === "v3" && (
+              <StatusBadge tone="info" label={`v3 · rev ${workspace.audit.revision ?? 1}`} />
+            )}
           </section>
+
+          {workspace.audit.lifecycle_version === "v3" && (
+            <AuditorV3Panel
+              auditId={workspace.audit.audit_id}
+              auditStatus={workspace.audit.status}
+              auditRevision={workspace.audit.revision ?? 1}
+              onApproved={async () => {
+                await loadWorkspace({ silent: true });
+              }}
+              onStaleReload={async () => {
+                await loadWorkspace({ silent: true });
+              }}
+            />
+          )}
 
           {decisionError && (
             <ErrorAlert title="Decision error" message={decisionError} />

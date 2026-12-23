@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { after, before, describe, it } from "node:test";
-import { forwardProxyRequest, resolveUpstreamTarget } from "../src/lib/proxy";
+import {
+  forwardProxyRequest,
+  resolveUpstreamTarget,
+  sanitizeContentDispositionFilename,
+} from "../src/lib/proxy";
 
 describe("Same-origin API proxy security and streaming", () => {
   let server: http.Server;
@@ -58,6 +62,31 @@ describe("Same-origin API proxy security and streaming", () => {
         res.statusCode = 302;
         res.setHeader("Location", "https://evil.example.com/steal");
         res.end();
+        return;
+      }
+
+      if (req.url === "/api/v1/reports/rpt_demo/download") {
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader(
+          "Content-Disposition",
+          'attachment; filename="../evil/report name.pdf"',
+        );
+        res.end(Buffer.from("%PDF-1.4\n%fake"));
+        return;
+      }
+
+      if (req.url === "/api/v1/tasks/task_sign/decision") {
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/json");
+        res.setHeader("ETag", '"3"');
+        res.setHeader("X-Idempotent-Replay", "true");
+        res.end(
+          JSON.stringify({
+            ifMatch: req.headers["if-match"],
+            idempotencyKey: req.headers["idempotency-key"],
+          }),
+        );
         return;
       }
 
@@ -212,5 +241,68 @@ describe("Same-origin API proxy security and streaming", () => {
     assert.equal(redirectRes.status, 502);
     const payload = (await redirectRes.json()) as { error?: { code?: string } };
     assert.equal(payload.error?.code, "UPSTREAM_REDIRECT_BLOCKED");
+  });
+
+  it("allows Batch 3 prefixes, forwards If-Match/Idempotency-Key/ETag/X-Idempotent-Replay, and sanitizes PDF downloads", async () => {
+    for (const prefix of ["tasks", "analytics", "notifications", "reports", "jobs"]) {
+      const okRes = resolveUpstreamTarget(["api", "v1", prefix], "", baseUrl);
+      assert.equal(okRes.ok, true, `expected ${prefix} to be allowlisted`);
+    }
+    assert.equal(
+      resolveUpstreamTarget(["api", "v1", "secret-internal"], "", baseUrl).ok,
+      false,
+    );
+
+    const mutReq = new Request(
+      "http://localhost:3000/api/proxy/api/v1/tasks/task_sign/decision",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": "c1",
+          "If-Match": '"2"',
+          "Idempotency-Key": "idem_abc_123",
+        },
+        body: JSON.stringify({ proof_id: "proof_1", decision: "accept", reason: "Clean" }),
+      },
+    );
+    const mutRes = await forwardProxyRequest(
+      mutReq,
+      ["api", "v1", "tasks", "task_sign", "decision"],
+      { backendBaseUrl: baseUrl },
+    );
+    assert.equal(mutRes.status, 200);
+    assert.equal(mutRes.headers.get("etag"), '"3"');
+    assert.equal(mutRes.headers.get("x-idempotent-replay"), "true");
+    const echoed = (await mutRes.json()) as { ifMatch: string; idempotencyKey: string };
+    assert.equal(echoed.ifMatch, '"2"');
+    assert.equal(echoed.idempotencyKey, "idem_abc_123");
+
+    const pdfReq = new Request(
+      "http://localhost:3000/api/proxy/api/v1/reports/rpt_demo/download",
+      { method: "GET" },
+    );
+    const pdfRes = await forwardProxyRequest(
+      pdfReq,
+      ["api", "v1", "reports", "rpt_demo", "download"],
+      { backendBaseUrl: baseUrl },
+    );
+    assert.equal(pdfRes.status, 200);
+    assert.equal(pdfRes.headers.get("content-type"), "application/pdf");
+    assert.equal(pdfRes.headers.get("cache-control"), "private, no-store");
+    assert.equal(pdfRes.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(
+      pdfRes.headers.get("content-disposition"),
+      'attachment; filename="report-name.pdf"',
+    );
+    assert.equal(
+      sanitizeContentDispositionFilename('attachment; filename="../../etc/passwd"'),
+      "passwd.pdf",
+    );
+    assert.equal(
+      sanitizeContentDispositionFilename('attachment; filename="bad\r\nheader.pdf"'),
+      "badheader.pdf",
+    );
+    assert.equal(sanitizeContentDispositionFilename(null), "auditra-report.pdf");
   });
 });

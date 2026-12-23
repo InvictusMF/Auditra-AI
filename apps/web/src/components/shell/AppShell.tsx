@@ -4,10 +4,14 @@ import { Fragment, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Bell,
   Camera,
   CaretDown,
   CaretRight,
+  ChartBar,
+  CheckSquareOffset,
   ClipboardText,
+  FilePdf,
   Gauge,
   Key,
   List,
@@ -16,9 +20,11 @@ import {
   ShieldCheck,
   SignOut,
   Storefront,
+  UploadSimple,
   Users,
   X,
 } from "@phosphor-icons/react";
+import { getUnreadNotificationCount } from "@/lib/api-b3";
 import { useAuth } from "@/lib/auth-context";
 import type { AccountRole } from "@/lib/contracts-b2";
 import { RoleBadge } from "@/components/ui/StatusBadge";
@@ -36,9 +42,14 @@ interface NavItem {
     | "accounts"
     | "outlets"
     | "checklists"
+    | "import"
     | "audits"
     | "dealer"
     | "auditor"
+    | "tasks"
+    | "analytics"
+    | "notifications"
+    | "reports"
     | "status";
   exact?: boolean;
 }
@@ -48,16 +59,29 @@ const ROLE_NAV_ITEMS: Record<AccountRole, readonly NavItem[]> = {
     { href: "/admin", label: "Overview", icon: "overview", exact: true },
     { href: "/admin/accounts", label: "Accounts", icon: "accounts" },
     { href: "/admin/outlets", label: "Outlets", icon: "outlets" },
-    { href: "/admin/checklists", label: "Checklists", icon: "checklists" },
+    { href: "/admin/checklists", label: "Checklists", icon: "checklists", exact: false },
+    { href: "/admin/checklists/import", label: "Import Template", icon: "import", exact: true },
     { href: "/admin/audits", label: "Audits", icon: "audits" },
+    { href: "/tasks", label: "Corrective Tasks", icon: "tasks" },
+    { href: "/analytics", label: "Analytics", icon: "analytics" },
+    { href: "/reports", label: "Reports", icon: "reports" },
+    { href: "/notifications", label: "Alerts", icon: "notifications" },
     { href: "/status", label: "System Status", icon: "status", exact: true },
   ],
   DEALER: [
     { href: "/dealer", label: "My Audits", icon: "dealer" },
+    { href: "/tasks", label: "My Tasks", icon: "tasks" },
+    { href: "/analytics", label: "My Analytics", icon: "analytics" },
+    { href: "/reports", label: "Reports", icon: "reports" },
+    { href: "/notifications", label: "Alerts", icon: "notifications" },
     { href: "/status", label: "System Status", icon: "status", exact: true },
   ],
   AUDITOR: [
     { href: "/auditor", label: "Assigned Reviews", icon: "auditor" },
+    { href: "/tasks", label: "Verify Proofs", icon: "tasks" },
+    { href: "/analytics", label: "Analytics", icon: "analytics" },
+    { href: "/reports", label: "Reports", icon: "reports" },
+    { href: "/notifications", label: "Alerts", icon: "notifications" },
     { href: "/status", label: "System Status", icon: "status", exact: true },
   ],
 };
@@ -72,12 +96,22 @@ function NavGlyph({ kind }: { kind: NavItem["icon"] }) {
       return <Storefront size={17} weight="bold" aria-hidden="true" />;
     case "checklists":
       return <ListChecks size={17} weight="bold" aria-hidden="true" />;
+    case "import":
+      return <UploadSimple size={17} weight="bold" aria-hidden="true" />;
     case "audits":
       return <ClipboardText size={17} weight="bold" aria-hidden="true" />;
     case "dealer":
       return <Camera size={17} weight="bold" aria-hidden="true" />;
     case "auditor":
       return <ClipboardText size={17} weight="bold" aria-hidden="true" />;
+    case "tasks":
+      return <CheckSquareOffset size={17} weight="bold" aria-hidden="true" />;
+    case "analytics":
+      return <ChartBar size={17} weight="bold" aria-hidden="true" />;
+    case "notifications":
+      return <Bell size={17} weight="bold" aria-hidden="true" />;
+    case "reports":
+      return <FilePdf size={17} weight="bold" aria-hidden="true" />;
     case "status":
       return <Pulse size={17} weight="bold" aria-hidden="true" />;
   }
@@ -86,6 +120,9 @@ function NavGlyph({ kind }: { kind: NavItem["icon"] }) {
 function isNavActive(pathname: string, item: NavItem): boolean {
   if (item.exact) {
     return pathname === item.href;
+  }
+  if (item.href === "/admin/checklists" && pathname.startsWith("/admin/checklists/import")) {
+    return false;
   }
   return pathname === item.href || pathname.startsWith(`${item.href}/`);
 }
@@ -110,6 +147,7 @@ export function AppShell({
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
 
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
@@ -122,6 +160,33 @@ export function AppShell({
     setDrawerOpen(false);
     setProfileMenuOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    if (!account) {
+      setUnreadCount(0);
+      return;
+    }
+    const controller = new AbortController();
+    let stopped = false;
+    void getUnreadNotificationCount({ signal: controller.signal }).then((res) => {
+      if (stopped || controller.signal.aborted) {
+        return;
+      }
+      if (res.kind === "ok") {
+        setUnreadCount(res.payload.unread_count);
+      } else if (
+        res.kind === "http_error" &&
+        (res.httpStatus === 401 || res.httpStatus === 403 || res.httpStatus === 404)
+      ) {
+        stopped = true;
+        setUnreadCount(0);
+      }
+    });
+    return () => {
+      stopped = true;
+      controller.abort();
+    };
+  }, [account, pathname]);
 
   useEffect(() => {
     if (!drawerOpen) {
@@ -229,7 +294,15 @@ export function AppShell({
             }`}
           >
             <NavGlyph kind={item.icon} />
-            <span>{item.label}</span>
+            <span className="flex-1 truncate">{item.label}</span>
+            {item.icon === "notifications" && unreadCount > 0 && (
+              <span
+                aria-label={`${unreadCount} unread alerts`}
+                className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-blue-600 px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums text-white"
+              >
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            )}
           </Link>
         );
       })}

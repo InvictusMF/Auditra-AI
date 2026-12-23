@@ -13,12 +13,12 @@ import { FormField, INPUT_BASE_CLASS } from "@/components/ui/FormField";
 import { TableSkeleton, WorkspaceSkeleton } from "@/components/ui/Skeleton";
 import { AuditStatusBadge, OverdueBadge } from "@/components/ui/StatusBadge";
 import {
-  createAuditAssignment,
   listAdminAccounts,
   listAdminChecklists,
   listAdminOutlets,
   listAudits,
 } from "@/lib/api";
+import { createAdminAuditV3 } from "@/lib/api-b3";
 import { useRoleGuard } from "@/lib/auth-context";
 import {
   AUDIT_STATUSES,
@@ -72,6 +72,7 @@ function AdminAuditsContent() {
   const [dueIstInput, setDueIstInput] = useState(() =>
     defaultFutureIstInput(48),
   );
+  const [lifecycleVersion, setLifecycleVersion] = useState<"v3" | "v2">("v3");
   const [assignError, setAssignError] = useState<string | null>(null);
   const [assigning, setAssigning] = useState(false);
 
@@ -218,12 +219,13 @@ function AdminAuditsContent() {
     setAssigning(true);
     setAssignError(null);
 
-    const res = await createAuditAssignment({
+    const res = await createAdminAuditV3({
       outlet_id: selectedOutletId,
       checklist_id,
       checklist_version,
       assigned_auditor_user_id: selectedAuditorId,
       due_at: utcDue,
+      lifecycle_version: lifecycleVersion,
     });
     setAssigning(false);
 
@@ -590,6 +592,23 @@ function AdminAuditsContent() {
               disabled={assigning}
               className={INPUT_BASE_CLASS}
             />
+          </FormField>
+
+          <FormField
+            id="assign-lifecycle"
+            label="Workflow Lifecycle Version"
+            helper="Use v3 for Batch 3 multi-batch capture, scoring baseline, and corrective tasks."
+          >
+            <select
+              id="assign-lifecycle"
+              value={lifecycleVersion}
+              onChange={(e) => setLifecycleVersion(e.target.value === "v2" ? "v2" : "v3")}
+              disabled={assigning}
+              className={INPUT_BASE_CLASS}
+            >
+              <option value="v3">v3 — Dealership Lifecycle & Corrections</option>
+              <option value="v2">v2 — Legacy Batch 2 Review</option>
+            </select>
           </FormField>
         </div>
       </ConfirmDialog>

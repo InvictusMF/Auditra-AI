@@ -17,6 +17,7 @@ import {
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
+import { CaptureWizardV3 } from "@/components/dealer/CaptureWizardV3";
 import { AppShell } from "@/components/shell/AppShell";
 import { PrivateImage } from "@/components/shared/PrivateImage";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -596,7 +597,11 @@ export default function DealerAuditDetailPage({
         />
       )}
 
-      {!loading && !loadError && audit && (
+      {!loading && !loadError && audit && audit.lifecycle_version === "v3" && (
+        <CaptureWizardV3 audit={audit} onAuditUpdated={loadWorkspace} />
+      )}
+
+      {!loading && !loadError && audit && audit.lifecycle_version !== "v3" && (
         <div className="space-y-6">
           {/* Header status bar */}
           <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
