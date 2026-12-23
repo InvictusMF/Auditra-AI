@@ -200,6 +200,19 @@ def require_admin_mutation(
     return auth
 
 
+def require_auditor_or_admin_mutation(
+    auth: AuthenticatedContext = Depends(require_csrf_and_origin),
+) -> AuthenticatedContext:
+    """Require an active AUDITOR or ADMIN session with CSRF + Origin validation."""
+    if auth.account.role not in {"AUDITOR", "ADMIN"}:
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Auditor or administrator privileges are required.",
+        )
+    return auth
+
+
 def get_storage_backend(
     request: Request,
     settings: Settings = Depends(get_request_settings),

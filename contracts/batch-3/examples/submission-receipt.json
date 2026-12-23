@@ -1,0 +1,21 @@
+{
+  "submission_id": "sub_demo_01",
+  "audit_id": "aud_demo_01",
+  "submission_version": 1,
+  "submission_type": "initial",
+  "status": "submitted",
+  "total_evidence_count": 22,
+  "batch_ids": ["batch_demo_01", "batch_demo_02"],
+  "analysis_job_ids": [
+    "job_sign_01",
+    "job_labels_01",
+    "job_demo_a_01",
+    "job_demo_b_01",
+    "job_demo_c_01",
+    "job_demo_d_01"
+  ],
+  "audit_status": "submitted",
+  "revision": 3,
+  "draft_revision": 22,
+  "submitted_at": "2026-12-23T06:40:00Z"
+}

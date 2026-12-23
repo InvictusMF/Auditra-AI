@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/analytics.schema.json",
+  "title": "AnalyticsSummaryDto",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cohort_filters",
+    "scored_audit_count",
+    "pending_submission_count",
+    "excluded_audit_count",
+    "avg_original_score",
+    "avg_current_score",
+    "avg_paired_improvement",
+    "open_task_count",
+    "overdue_task_count",
+    "unresolved_critical_count",
+    "resolution_rate_percent",
+    "outlets"
+  ],
+  "properties": {
+    "response_category": { "type": "string", "enum": ["complete", "empty"] },
+    "cohort_filters": { "type": "object" },
+    "scored_audit_count": { "type": "integer", "minimum": 0 },
+    "pending_submission_count": { "type": "integer", "minimum": 0 },
+    "excluded_audit_count": { "type": "integer", "minimum": 0 },
+    "avg_original_score": { "type": ["number", "null"], "minimum": 0.0, "maximum": 100.0 },
+    "avg_current_score": { "type": ["number", "null"], "minimum": 0.0, "maximum": 100.0 },
+    "avg_paired_improvement": { "type": ["number", "null"], "minimum": -100.0, "maximum": 100.0 },
+    "open_task_count": { "type": "integer", "minimum": 0 },
+    "overdue_task_count": { "type": "integer", "minimum": 0 },
+    "unresolved_critical_count": { "type": "integer", "minimum": 0 },
+    "resolution_rate_percent": { "type": ["number", "null"], "minimum": 0.0, "maximum": 100.0 },
+    "outlets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rank", "outlet_id", "outlet_code", "outlet_name", "latest_audit_id", "original_score", "current_score"],
+        "properties": {
+          "rank": { "type": "integer", "minimum": 1 },
+          "outlet_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "outlet_code": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "outlet_name": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "region": { "type": ["string", "null"] },
+          "latest_audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "approved_at": { "type": "string", "format": "date-time" },
+          "original_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+          "current_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 }
+        }
+      }
+    },
+    "regional_averages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["region", "outlet_count", "avg_original_score", "avg_current_score"],
+        "properties": {
+          "region": { "type": "string", "minLength": 1 },
+          "outlet_count": { "type": "integer", "minimum": 1 },
+          "avg_original_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+          "avg_current_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 }
+        }
+      }
+    }
+  }
+}

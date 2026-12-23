@@ -1,0 +1,16 @@
+{
+  "response_category": "complete",
+  "report_id": "rep_demo_base_01",
+  "audit_id": "aud_demo_01",
+  "report_type": "baseline",
+  "snapshot_ref": "base_demo_01",
+  "audience": "internal_auditor",
+  "renderer_version": "b3-pdf-v1",
+  "status": "ready",
+  "byte_size": 148920,
+  "sha256_hex": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+  "download_url": "/api/v1/reports/rep_demo_base_01/download",
+  "error_code": null,
+  "created_at": "2026-12-23T08:02:00Z",
+  "completed_at": "2026-12-23T08:02:03Z"
+}

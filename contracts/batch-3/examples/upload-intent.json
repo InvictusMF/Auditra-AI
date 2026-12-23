@@ -1,0 +1,18 @@
+{
+  "intent_id": "int_demo_23",
+  "batch_id": "batch_demo_02",
+  "batch_revision": 2,
+  "audit_id": "aud_demo_01",
+  "rule_id": "r_sign",
+  "view_slot_id": "slot_sign_frontage",
+  "upload_mode": "direct_put",
+  "upload_url": "https://private-staging.example.invalid/auditra/staging/int_demo_23?sig=redacted",
+  "required_headers": {
+    "Content-Type": "image/jpeg"
+  },
+  "declared_media_type": "image/jpeg",
+  "declared_byte_size": 7864320,
+  "declared_sha256_hex": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  "status": "issued",
+  "expires_at": "2026-12-23T06:30:00Z"
+}

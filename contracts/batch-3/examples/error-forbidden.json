@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "FORBIDDEN",
+    "message": "Dealers cannot access unapproved AI findings or internal auditor notes.",
+    "details": {
+      "response_category": "forbidden",
+      "audit_id": "aud_demo_01",
+      "required_role_or_assignment": "assigned_auditor"
+    },
+    "request_id": "req_forbid_01"
+  },
+  "detail": "Dealers cannot access unapproved AI findings or internal auditor notes."
+}

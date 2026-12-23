@@ -1,0 +1,19 @@
+{
+  "task_id": "task_sign",
+  "audit_id": "aud_demo_01",
+  "baseline_id": "base_demo_01",
+  "rule_id": "r_sign",
+  "status": "open",
+  "weight": 20,
+  "severity": "critical",
+  "owner_user_id": "usr_dealer_01",
+  "issued_by": "usr_auditor_01",
+  "instruction": "Remove temporary banner obstructing the primary frontage signage.",
+  "proof_requirement": "Submit daytime wide frontage photograph with complete sign unobstructed.",
+  "due_at": "2026-12-30T18:00:00Z",
+  "revision": 1,
+  "is_overdue": false,
+  "verified_credit_granted": false,
+  "latest_proof": null,
+  "created_at": "2026-12-23T08:00:00Z"
+}

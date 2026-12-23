@@ -1,0 +1,16 @@
+{
+  "audit_id": "aud_demo_01",
+  "revision": 7,
+  "can_approve": true,
+  "unscorable": false,
+  "blockers": [],
+  "total_scorable_weight_t": 100,
+  "passed_weight_p": 65,
+  "failed_weight_f": 35,
+  "pending_weight": 0,
+  "coverage_percent": 100.0,
+  "projected_original_score": 65.0,
+  "projected_grade": "Needs improvement",
+  "grade_policy_note": "Project policy assumption pending company approval.",
+  "required_task_rule_ids": ["r_sign", "r_labels"]
+}

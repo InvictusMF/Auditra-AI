@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/vision-job-v3.schema.json",
+  "title": "VisionJobV3Envelope",
+  "type": "object",
+  "required": ["job_input", "job_result"],
+  "properties": {
+    "response_category": {
+      "type": "string",
+      "enum": ["complete", "blocked", "conflicted", "unavailable", "empty", "forbidden"]
+    },
+    "job_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "audit_id",
+        "submission_id",
+        "submission_version",
+        "rule_id",
+        "rule_version",
+        "rule_category",
+        "rule_criterion",
+        "required_view",
+        "prompt_version",
+        "job_purpose",
+        "verification_mode",
+        "evidence_items"
+      ],
+      "properties": {
+        "job_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "submission_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "submission_version": { "type": "integer", "minimum": 1 },
+        "rule_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "rule_version": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "rule_category": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "rule_criterion": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "required_view": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "na_eligible": { "type": "boolean" },
+        "prompt_version": { "type": "string", "enum": ["b2-v1.0", "b3-v1.0"] },
+        "job_purpose": { "type": "string", "enum": ["initial_review", "retake_review", "correction_comparison"] },
+        "verification_mode": { "type": "string", "enum": ["visual_only", "mixed", "manual_only"] },
+        "proof_id": { "type": ["string", "null"] },
+        "approved_instruction": { "type": ["string", "null"] },
+        "original_evidence_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["evidence_id", "media_type"],
+            "properties": {
+              "evidence_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "media_type": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+              "note": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "evidence_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["evidence_id", "media_type"],
+            "properties": {
+              "evidence_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "media_type": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+              "note": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "reference_image": { "type": ["object", "null"] },
+        "reference_image_required": { "type": "boolean" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "job_purpose": { "const": "correction_comparison" } }
+          },
+          "then": {
+            "required": ["proof_id", "approved_instruction", "original_evidence_items"],
+            "properties": {
+              "proof_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "approved_instruction": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "original_evidence_items": { "type": "array", "minItems": 1 }
+            }
+          },
+          "else": {
+            "properties": {
+              "proof_id": { "type": "null" },
+              "original_evidence_items": { "type": "array", "maxItems": 0 }
+            }
+          }
+        }
+      ]
+    },
+    "job_result": {
+      "type": "object",
+      "required": ["finding", "error_code", "retryable"],
+      "properties": {
+        "finding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "finding_id",
+            "job_id",
+            "audit_id",
+            "rule_id",
+            "submission_id",
+            "submission_version",
+            "evidence_ids",
+            "processing_status",
+            "proposed_outcome",
+            "observation",
+            "bounding_regions",
+            "advisory_only"
+          ],
+          "properties": {
+            "finding_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+            "job_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+            "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+            "rule_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+            "submission_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+            "submission_version": { "type": "integer", "minimum": 1 },
+            "job_purpose": {
+              "type": ["string", "null"],
+              "enum": ["initial_review", "retake_review", "correction_comparison", null]
+            },
+            "proof_id": { "type": ["string", "null"] },
+            "evidence_ids": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" }
+            },
+            "processing_status": {
+              "type": "string",
+              "enum": ["pending", "processing", "completed", "provider_unavailable", "failed"]
+            },
+            "proposed_outcome": {
+              "type": ["string", "null"],
+              "enum": ["pass", "fail", "insufficient_evidence", "needs_review", null]
+            },
+            "observation": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": ".*\\S.*" },
+            "bounding_regions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["evidence_id", "label", "x_min", "y_min", "x_max", "y_max"],
+                "properties": {
+                  "evidence_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+                  "label": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+                  "x_min": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                  "y_min": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                  "x_max": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                  "y_max": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+                }
+              }
+            },
+            "quality_warnings": { "type": "array" },
+            "advisory_only": { "type": "boolean", "const": true },
+            "prompt_version": { "type": ["string", "null"], "enum": ["b2-v1.0", "b3-v1.0", null] },
+            "completed_at": { "type": ["string", "null"], "format": "date-time" }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "processing_status": { "const": "completed" } }
+              },
+              "then": {
+                "properties": {
+                  "proposed_outcome": {
+                    "type": "string",
+                    "enum": ["pass", "fail", "insufficient_evidence", "needs_review"]
+                  },
+                  "completed_at": { "type": "string", "format": "date-time" }
+                }
+              },
+              "else": {
+                "properties": {
+                  "proposed_outcome": { "type": "null" },
+                  "completed_at": { "type": "null" }
+                }
+              }
+            }
+          ]
+        },
+        "error_code": {
+          "type": ["string", "null"],
+          "enum": [
+            "timeout",
+            "network_error",
+            "rate_limited",
+            "service_unavailable",
+            "quota_exhausted",
+            "auth_error",
+            "missing_credentials",
+            "unsupported_model",
+            "empty_output",
+            "malformed_json",
+            "schema_validation_failed",
+            "invalid_evidence_ref",
+            "invalid_image",
+            "missing_reference_image",
+            "unsupported_prompt_version",
+            "internal_error",
+            null
+          ]
+        },
+        "retryable": { "type": "boolean" },
+        "latency_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "token_usage": { "type": ["object", "null"] }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "finding": {
+                "properties": { "processing_status": { "const": "completed" } }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "error_code": { "type": "null" },
+              "retryable": { "const": false }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

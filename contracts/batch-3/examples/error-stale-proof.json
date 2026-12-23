@@ -1,0 +1,14 @@
+{
+  "error": {
+    "code": "STALE_PROOF_TARGET",
+    "message": "Proof 'proof_1' on task 'task_sign' is no longer pending verification (status='accepted').",
+    "details": {
+      "response_category": "conflicted",
+      "task_id": "task_sign",
+      "proof_id": "proof_1",
+      "current_proof_status": "accepted"
+    },
+    "request_id": "req_stale_proof_01"
+  },
+  "detail": "Proof 'proof_1' on task 'task_sign' is no longer pending verification (status='accepted')."
+}

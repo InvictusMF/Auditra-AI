@@ -1,0 +1,17 @@
+{
+  "fixture_kind": "fictional_synthetic_test_fixture",
+  "disclaimer": "100% synthetic non-proprietary fixture for automated tests. Zero company content.",
+  "expected_counts": {
+    "groups": 5,
+    "focus_areas": 26,
+    "questions": 54,
+    "unresolved_answer_types": 2
+  },
+  "groups": [
+    {"source_group_id": "1.0", "title": "Exterior Brand Presence", "focus_count": 5, "question_count": 11},
+    {"source_group_id": "2.0", "title": "Customer Welcome Zone", "focus_count": 5, "question_count": 11},
+    {"source_group_id": "3.0", "title": "Product Showcase Bay", "focus_count": 5, "question_count": 11},
+    {"source_group_id": "4.0", "title": "Service Reception Desk", "focus_count": 5, "question_count": 10},
+    {"source_group_id": "5.0", "title": "Backstage Workshop Safety", "focus_count": 6, "question_count": 11}
+  ]
+}

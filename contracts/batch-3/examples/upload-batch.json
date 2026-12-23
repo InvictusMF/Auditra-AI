@@ -1,0 +1,13 @@
+{
+  "batch_id": "batch_demo_02",
+  "audit_id": "aud_demo_01",
+  "submission_id": "sub_demo_01",
+  "submission_type": "initial",
+  "status": "open",
+  "revision": 1,
+  "max_images": 20,
+  "uploaded_count": 2,
+  "evidence_ids": ["ev_demo_21", "ev_demo_22"],
+  "note": "Second bounded batch allowing >20 total unique images across one logical v3 audit submission.",
+  "created_at": "2026-12-23T06:15:00Z"
+}

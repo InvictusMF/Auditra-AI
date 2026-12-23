@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "notification_id": "notif_demo_01",
+      "event_type": "task_issued",
+      "title": "Corrective action required for Primary Frontage Signage",
+      "message": "Audit aud_demo_01 approved with baseline 65.0; task task_sign is due by 2026-12-30T18:00:00Z.",
+      "deep_link": "/tasks/task_sign",
+      "created_at": "2026-12-23T08:00:00Z",
+      "read_at": null
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "total_pages": 1,
+  "unread_count": 1
+}

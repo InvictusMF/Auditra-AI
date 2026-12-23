@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contracts/batch-3/schemas/approval.schema.json",
+  "title": "ApprovalPreviewAndCompleteDto",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "audit_id",
+        "revision",
+        "can_approve",
+        "unscorable",
+        "blockers",
+        "total_scorable_weight_t",
+        "passed_weight_p",
+        "failed_weight_f",
+        "coverage_percent",
+        "required_task_rule_ids"
+      ],
+      "properties": {
+        "response_category": { "type": "string", "enum": ["complete", "blocked"] },
+        "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "can_approve": { "type": "boolean" },
+        "unscorable": { "type": "boolean" },
+        "blockers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "total_scorable_weight_t": { "type": "integer", "minimum": 0 },
+        "passed_weight_p": { "type": "integer", "minimum": 0 },
+        "failed_weight_f": { "type": "integer", "minimum": 0 },
+        "pending_weight": { "type": "integer", "minimum": 0 },
+        "coverage_percent": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+        "projected_original_score": { "type": ["number", "null"], "minimum": 0.0, "maximum": 100.0 },
+        "projected_grade": { "type": ["string", "null"], "enum": ["Excellent", "Good", "Needs improvement", "Poor", null] },
+        "grade_policy_note": { "type": ["string", "null"] },
+        "required_task_rule_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "can_approve": { "const": true } } },
+          "then": {
+            "properties": {
+              "unscorable": { "const": false },
+              "blockers": { "maxItems": 0 },
+              "total_scorable_weight_t": { "minimum": 1 },
+              "pending_weight": { "const": 0 },
+              "projected_original_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+              "projected_grade": { "type": "string", "enum": ["Excellent", "Good", "Needs improvement", "Poor"] }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "unscorable": { "const": true } } },
+          "then": {
+            "properties": {
+              "can_approve": { "const": false },
+              "total_scorable_weight_t": { "const": 0 },
+              "projected_original_score": { "type": "null" },
+              "projected_grade": { "type": "null" }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "audit_id",
+        "revision",
+        "status",
+        "baseline_id",
+        "original_score",
+        "current_score",
+        "grade",
+        "unresolved_critical_count",
+        "tasks"
+      ],
+      "properties": {
+        "response_category": { "type": "string", "enum": ["complete"] },
+        "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "revision": { "type": "integer", "minimum": 2 },
+        "status": { "type": "string", "enum": ["correction_open", "closed"] },
+        "baseline_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "approved_by": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "approved_at": { "type": "string", "format": "date-time" },
+        "total_scorable_weight_t": { "type": "integer", "minimum": 1 },
+        "passed_weight_p": { "type": "integer", "minimum": 0 },
+        "failed_weight_f": { "type": "integer", "minimum": 0 },
+        "original_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+        "current_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+        "grade": { "type": "string", "enum": ["Excellent", "Good", "Needs improvement", "Poor"] },
+        "unresolved_critical_count": { "type": "integer", "minimum": 0 },
+        "has_unresolved_critical_risk": { "type": "boolean" },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "task_id",
+              "audit_id",
+              "rule_id",
+              "status",
+              "weight",
+              "severity",
+              "owner_user_id",
+              "instruction",
+              "proof_requirement",
+              "due_at",
+              "revision",
+              "is_overdue",
+              "verified_credit_granted",
+              "latest_proof"
+            ],
+            "properties": {
+              "task_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "rule_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "status": { "type": "string", "enum": ["open", "in_progress", "awaiting_verification", "resolved"] },
+              "weight": { "type": "integer", "minimum": 1 },
+              "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
+              "owner_user_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "instruction": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "proof_requirement": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+              "due_at": { "type": "string", "format": "date-time" },
+              "revision": { "type": "integer", "minimum": 1 },
+              "is_overdue": { "type": "boolean" },
+              "verified_credit_granted": { "type": "boolean" },
+              "latest_proof": { "type": ["object", "null"] }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "correction_open" } } },
+          "then": { "properties": { "tasks": { "minItems": 1 } } },
+          "else": {
+            "properties": {
+              "tasks": { "maxItems": 0 },
+              "unresolved_critical_count": { "const": 0 },
+              "has_unresolved_critical_risk": { "const": false }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "IDEMPOTENCY_CONFLICT",
+    "message": "Idempotency-Key 'idem_app_1' was already used with a different request payload.",
+    "details": {
+      "response_category": "conflicted",
+      "resource_id": "aud_demo_01",
+      "endpoint_key": "complete_review_v3"
+    },
+    "request_id": "req_idem_conf_01"
+  },
+  "detail": "Idempotency-Key 'idem_app_1' was already used with a different request payload."
+}

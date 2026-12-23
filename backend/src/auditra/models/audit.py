@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     Boolean,
@@ -16,7 +16,9 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from auditra.db import Base
@@ -114,6 +116,14 @@ class Checklist(Base):
             "status IN ('draft', 'published')",
             name="ck_checklists_status",
         ),
+        CheckConstraint(
+            "source_kind IN ('manual', 'imported', 'cloned')",
+            name="ck_checklists_source_kind",
+        ),
+        CheckConstraint(
+            "revision >= 1",
+            name="ck_checklists_revision_positive",
+        ),
     )
 
     checklist_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -126,6 +136,14 @@ class Checklist(Base):
         default="draft",
         server_default="draft",
     )
+    source_kind: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="manual",
+        server_default="manual",
+    )
+    source_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     published_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
@@ -156,6 +174,13 @@ class ChecklistRule(Base):
             ondelete="RESTRICT",
             name="fk_checklist_rules_checklist_version",
         ),
+        ForeignKeyConstraint(
+            ["checklist_id", "version", "focus_area_id"],
+            ["focus_areas.checklist_id", "focus_areas.checklist_version", "focus_areas.focus_area_id"],
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_checklist_rules_focus_area",
+        ),
         CheckConstraint(
             "display_order >= 1",
             name="ck_checklist_rules_display_order_positive",
@@ -167,6 +192,14 @@ class ChecklistRule(Base):
         CheckConstraint(
             "severity IN ('critical', 'major', 'minor')",
             name="ck_checklist_rules_severity",
+        ),
+        CheckConstraint(
+            "verification_mode IN ('visual_only', 'mixed', 'manual_only')",
+            name="ck_checklist_rules_verification_mode",
+        ),
+        CheckConstraint(
+            "answer_type_status IN ('confirmed', 'needs_human_confirmation')",
+            name="ck_checklist_rules_answer_type_status",
         ),
     )
 
@@ -221,6 +254,35 @@ class ChecklistRule(Base):
         nullable=False,
         default=1,
     )
+    focus_area_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_focus_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_question_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    stable_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    verification_mode: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="visual_only", server_default="visual_only"
+    )
+    coverage_rule: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="all_required_views", server_default="all_required_views"
+    )
+    subject_linkage: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    retake_guidance: Mapped[str | None] = mapped_column(Text, nullable=True)
+    answer_type_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="confirmed", server_default="confirmed"
+    )
+    allowed_evidence_types: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: ["image/jpeg", "image/png"],
+        server_default=text("""'["image/jpeg", "image/png"]'::jsonb"""),
+    )
+    reference_approved_by: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("accounts.user_id", ondelete="SET NULL"), nullable=True
+    )
+    reference_approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    rule_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     checklist: Mapped[Checklist] = relationship(back_populates="rules")
 
@@ -248,9 +310,22 @@ class Audit(Base):
             "checklist_version",
             name="uq_audits_audit_checklist_version",
         ),
+        UniqueConstraint(
+            "audit_id",
+            "company_id",
+            name="uq_audits_audit_company",
+        ),
         CheckConstraint(
-            "status IN ('assigned', 'in_progress', 'submitted', 'in_review', 'retake_requested', 'resubmitted', 'review_completed')",
+            "status IN ('assigned', 'in_progress', 'submitted', 'in_review', 'retake_requested', 'resubmitted', 'review_completed', 'correction_open', 'closed', 'superseded')",
             name="ck_audits_status",
+        ),
+        CheckConstraint(
+            "lifecycle_version IN ('v2', 'v3')",
+            name="ck_audits_lifecycle_version",
+        ),
+        CheckConstraint(
+            "revision >= 1",
+            name="ck_audits_revision_positive",
         ),
     )
 
@@ -280,6 +355,21 @@ class Audit(Base):
         default="assigned",
         index=True,
     )
+    lifecycle_version: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="v2", server_default="v2"
+    )
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    superseded_by_audit_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("audits.audit_id", ondelete="SET NULL", use_alter=True),
+        nullable=True,
+    )
+    supersedes_audit_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("audits.audit_id", ondelete="SET NULL", use_alter=True),
+        nullable=True,
+    )
+    supersede_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     active_retake_due_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
@@ -293,6 +383,8 @@ class Audit(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    unscorable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     summary_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -354,6 +446,10 @@ class AuditRule(Base):
         CheckConstraint(
             "display_order_snapshot >= 1",
             name="ck_audit_rules_display_order_snapshot_positive",
+        ),
+        CheckConstraint(
+            "verification_mode_snapshot IN ('visual_only', 'mixed', 'manual_only')",
+            name="ck_audit_rules_verification_mode_snapshot",
         ),
     )
 
@@ -425,6 +521,16 @@ class AuditRule(Base):
         nullable=False,
         default=1,
         server_default="1",
+    )
+    focus_area_title_snapshot: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_question_id_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    verification_mode_snapshot: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="visual_only", server_default="visual_only"
+    )
+    reference_sha256_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rule_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
+    suppressed_region_ids: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
     latest_evidence_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_upload_sequence: Mapped[int] = mapped_column(
