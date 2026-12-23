@@ -1,6 +1,6 @@
 # Batch 3 Structured Error Envelope & Error Code Catalog
 
-> **Status:** `DRAFT — PENDING FRONTEND AND VISION INTEGRATION REVIEW`
+> **Status:** `AGREED — INTEGRATED (Confirmed by @InvictusMF #19 & @veerbora019-star #21)`
 
 All HTTP errors preserve the canonical Batch 2 dual-compatible envelope (`backend/src/auditra/api/errors.py`):
 

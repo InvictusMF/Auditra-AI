@@ -1,6 +1,6 @@
 # Batch 3 State Transition Specifications
 
-> **Status:** `DRAFT — PENDING FRONTEND AND VISION INTEGRATION REVIEW`
+> **Status:** `AGREED — INTEGRATED (Confirmed by @InvictusMF #19 & @veerbora019-star #21)`
 
 This document defines all 11 lifecycle state machines and non-negotiable transition invariants for Batch 3. Legacy Batch 2 `review_completed` records remain readable without retroactive scoring or synthetic tasks.
 

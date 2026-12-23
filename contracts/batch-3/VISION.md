@@ -1,6 +1,6 @@
 # Batch 3 Vision Integration Contract (`b3-v1.0` Coordinated Draft)
 
-> **Status:** `DRAFT — PENDING FRONTEND AND VISION INTEGRATION REVIEW`
+> **Status:** `AGREED — INTEGRATED (Confirmed by @InvictusMF #19 & @veerbora019-star #21)`
 
 > **Ownership Boundary:** Owned for implementation by Veer Bora (`#21`) in `backend/src/auditra/vision/`, coordinated strictly with Uchit (`#20`) in this contract and worker boundary (`services/vision_boundary.py`). **Phase 1 makes zero edits to `backend/src/auditra/vision/*.py`.**
 

@@ -1,6 +1,6 @@
 # Batch 3 OpenAPI Diff & Endpoint Specification
 
-> **Status:** `DRAFT — PENDING FRONTEND AND VISION INTEGRATION REVIEW`
+> **Status:** `AGREED — INTEGRATED (Confirmed by @InvictusMF #19 & @veerbora019-star #21)`
 
 This specification extends the existing `/api/v1` surface (preserving all Batch 1–2 routes, envelopes, and ID formats) for Batch 3 opted-in (`lifecycle_version = "v3"`) dealership workflows.
 

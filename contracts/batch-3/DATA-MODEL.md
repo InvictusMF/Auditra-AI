@@ -1,6 +1,6 @@
 # Batch 3 Additive PostgreSQL Data Model Specification
 
-> **Status:** `DRAFT — PENDING FRONTEND AND VISION INTEGRATION REVIEW`
+> **Status:** `AGREED — INTEGRATED (Confirmed by @InvictusMF #19 & @veerbora019-star #21)`
 
 This specification extends Alembic revision `20261215_0003` additively (`20261220_0004_*`) while preserving all existing Batch 1–2 rows, constraints, and `image/webp` compatibility.
 

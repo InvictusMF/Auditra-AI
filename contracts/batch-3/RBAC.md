@@ -1,6 +1,6 @@
 # Batch 3 Role-Based Authorization (RBAC) & Access Control Matrix
 
-> **Status:** `DRAFT — PENDING FRONTEND AND VISION INTEGRATION REVIEW`
+> **Status:** `AGREED — INTEGRATED (Confirmed by @InvictusMF #19 & @veerbora019-star #21)`
 
 Exactly three roles exist: `ADMIN`, `AUDITOR`, `DEALER`. Every authenticated request re-verifies active account status (`status == 'active'`), session validity (`auditra_session` + idle/absolute TTL), CSRF HMAC + `Origin` on mutations, and live PostgreSQL company/outlet/assignment ownership.
 
