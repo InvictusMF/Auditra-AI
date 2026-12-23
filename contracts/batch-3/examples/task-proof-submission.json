@@ -10,6 +10,7 @@
     "instruction": "Remove temporary banner obstructing the primary frontage signage.",
     "proof_requirement": "Submit daytime wide frontage photograph with complete sign unobstructed.",
     "due_at": "2026-12-30T18:00:00Z",
+    "revision": 4,
     "is_overdue": false,
     "verified_credit_granted": false,
     "latest_proof": {
@@ -23,5 +24,6 @@
       "submitted_at": "2026-12-24T09:15:00Z"
     }
   },
+  "audit_revision": 8,
   "comparison_job_id": "job_proof_cmp_01"
 }

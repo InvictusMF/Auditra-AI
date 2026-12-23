@@ -10,6 +10,7 @@
     "instruction": "Replace faded safety signage labels in customer lounge bay.",
     "proof_requirement": "Submit clear front-facing photo of newly affixed labels.",
     "due_at": "2026-12-30T18:00:00Z",
+    "revision": 5,
     "is_overdue": false,
     "verified_credit_granted": false,
     "latest_proof": {

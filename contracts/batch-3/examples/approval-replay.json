@@ -1,12 +1,5 @@
 {
   "response_category": "complete",
-  "idempotent_replay": true,
-  "replay_context": {
-    "replayed_for_key": "idem_app_1",
-    "original_if_match_revision": 7,
-    "current_persisted_revision": 8,
-    "note": "Step 5 replays exact original receipt before rejecting original If-Match revision 7 as stale (412 applies only to new keys with stale revisions)."
-  },
   "audit_id": "aud_demo_01",
   "revision": 8,
   "status": "correction_open",
@@ -33,6 +26,7 @@
       "instruction": "Remove temporary banner obstructing the primary frontage signage.",
       "proof_requirement": "Submit daytime wide frontage photograph with complete sign unobstructed.",
       "due_at": "2026-12-30T18:00:00Z",
+      "revision": 1,
       "is_overdue": false,
       "verified_credit_granted": false,
       "latest_proof": null
@@ -48,6 +42,7 @@
       "instruction": "Replace faded safety signage labels in customer lounge bay.",
       "proof_requirement": "Submit clear front-facing photo of newly affixed labels.",
       "due_at": "2026-12-30T18:00:00Z",
+      "revision": 1,
       "is_overdue": false,
       "verified_credit_granted": false,
       "latest_proof": null

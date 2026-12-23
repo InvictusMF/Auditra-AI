@@ -3,25 +3,34 @@
   "$id": "contracts/batch-3/schemas/upload-batch.schema.json",
   "title": "UploadBatchDto",
   "type": "object",
+  "additionalProperties": false,
   "required": [
     "batch_id",
     "audit_id",
     "submission_id",
     "submission_type",
     "status",
+    "revision",
     "max_images",
     "uploaded_count",
     "created_at"
   ],
   "properties": {
-    "batch_id": { "type": "string", "minLength": 1 },
-    "audit_id": { "type": "string", "minLength": 1 },
-    "submission_id": { "type": "string", "minLength": 1 },
+    "batch_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "submission_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
     "submission_type": { "type": "string", "enum": ["initial", "retake"] },
     "status": { "type": "string", "enum": ["open", "sealed", "expired"] },
+    "revision": { "type": "integer", "minimum": 1 },
     "max_images": { "type": "integer", "const": 20 },
     "uploaded_count": { "type": "integer", "minimum": 0, "maximum": 20 },
-    "evidence_ids": { "type": "array", "items": { "type": "string" } },
+    "evidence_ids": {
+      "type": "array",
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" }
+    },
+    "note": { "type": ["string", "null"] },
     "created_at": { "type": "string", "format": "date-time" }
   }
 }

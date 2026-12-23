@@ -22,6 +22,6 @@
 
 Verified against `apps/web/src/lib/proxy.ts` lines 5–11 and 291–415:
 1. **`ALLOWED_V1_PREFIXES` extension required (`#19`):** Add `"tasks"`, `"analytics"`, `"notifications"`, `"reports"`, `"jobs"` alongside existing `["auth", "admin", "audits", "evidence", "reference-images"]`.
-2. **Inbound request header forwarding required (`#19`):** Forward `If-Match` and `Idempotency-Key` (alongside existing `Accept`, `Content-Type`, `Content-Length`, `Origin`, `X-CSRF-Token`, `Cookie`).
-3. **Outbound response header forwarding required (`#19`):** Forward `ETag` and `Content-Disposition` (keeping sanitized attachment filenames safe), and extend `isBinaryMedia` to include `/api/v1/reports/<id>/download` (preserving `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`).
+2. **Inbound request header forwarding required (`#19`):** Forward `If-Match` (strong quoted revision string only) and `Idempotency-Key` (alongside existing `Accept`, `Content-Type`, `Content-Length`, `Origin`, `X-CSRF-Token`, `Cookie`).
+3. **Outbound response header forwarding required (`#19`):** Forward `ETag` (strong `"<revision>"`), optional `X-Idempotent-Replay`, and `Content-Disposition` (keeping sanitized attachment filenames safe), and extend `isBinaryMedia` to include `/api/v1/reports/<id>/download` (preserving `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`).
 4. **Proxy Upload Body Ceiling (`~4.5 MiB`):** Resolved cleanly via `POST /api/v1/audits/{id}/upload-intents` -> signed private staging PUT -> `finalize`, while keeping multipart `/evidence` intact for local & `<=4.5 MiB` flows.

@@ -1,0 +1,15 @@
+{
+  "intent_id": "int_demo_local_01",
+  "batch_id": "batch_demo_01",
+  "audit_id": "aud_demo_01",
+  "rule_id": "r_demo_a",
+  "view_slot_id": "slot_demo_a_wide",
+  "upload_mode": "local_multipart",
+  "upload_url": null,
+  "required_headers": {},
+  "declared_media_type": "image/jpeg",
+  "declared_byte_size": 2457600,
+  "declared_sha256_hex": "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3",
+  "status": "issued",
+  "expires_at": "2026-12-23T06:25:00Z"
+}

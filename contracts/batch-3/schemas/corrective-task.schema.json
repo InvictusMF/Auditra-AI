@@ -3,20 +3,96 @@
   "$id": "contracts/batch-3/schemas/corrective-task.schema.json",
   "title": "CorrectiveTaskAndProofDto",
   "type": "object",
-  "required": ["task_id", "audit_id", "rule_id", "status", "weight", "severity", "due_at"],
+  "additionalProperties": false,
+  "required": [
+    "task_id",
+    "audit_id",
+    "rule_id",
+    "status",
+    "weight",
+    "severity",
+    "owner_user_id",
+    "instruction",
+    "proof_requirement",
+    "due_at",
+    "revision",
+    "is_overdue",
+    "verified_credit_granted",
+    "latest_proof"
+  ],
   "properties": {
-    "task_id": { "type": "string", "minLength": 1 },
-    "audit_id": { "type": "string", "minLength": 1 },
-    "rule_id": { "type": "string", "minLength": 1 },
+    "task_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "baseline_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "rule_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
     "status": { "type": "string", "enum": ["open", "in_progress", "awaiting_verification", "resolved"] },
     "weight": { "type": "integer", "minimum": 1 },
     "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
-    "owner_user_id": { "type": "string" },
-    "instruction": { "type": "string" },
-    "proof_requirement": { "type": "string" },
+    "owner_user_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "issued_by": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "instruction": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "proof_requirement": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
     "due_at": { "type": "string", "format": "date-time" },
+    "revision": { "type": "integer", "minimum": 1 },
     "is_overdue": { "type": "boolean" },
     "verified_credit_granted": { "type": "boolean" },
-    "latest_proof": { "type": ["object", "null"] }
-  }
+    "created_at": { "type": "string", "format": "date-time" },
+    "latest_proof": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["proof_id", "task_id", "attempt_number", "evidence_ids", "status", "submitted_at"],
+      "properties": {
+        "proof_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "task_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "attempt_number": { "type": "integer", "minimum": 1 },
+        "submitted_by": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+        "evidence_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" }
+        },
+        "note": { "type": ["string", "null"] },
+        "status": {
+          "type": "string",
+          "enum": ["pending_verification", "accepted", "rejected", "superseded"]
+        },
+        "submitted_at": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "resolved" } } },
+      "then": {
+        "properties": {
+          "verified_credit_granted": { "const": true },
+          "latest_proof": {
+            "type": "object",
+            "properties": { "status": { "const": "accepted" } }
+          }
+        }
+      },
+      "else": {
+        "properties": { "verified_credit_granted": { "const": false } }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "awaiting_verification" } } },
+      "then": {
+        "properties": {
+          "latest_proof": {
+            "type": "object",
+            "properties": { "status": { "const": "pending_verification" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "open" } } },
+      "then": {
+        "properties": { "latest_proof": { "type": "null" } }
+      }
+    }
+  ]
 }

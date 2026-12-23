@@ -31,7 +31,7 @@ All HTTP errors preserve the canonical Batch 2 dual-compatible envelope (`backen
 | `404 Not Found` | `NOT_FOUND` | Unknown audit, rule, task, proof, batch, upload intent, report, job, or notification |
 | `409 Conflict` | `IDEMPOTENCY_CONFLICT` | Same scoped `Idempotency-Key` reused with a different canonical request payload |
 | `409 Conflict` | `AUDIT_UNSCORABLE` | Baseline approval attempted when `T = 0` (all rules approved N/A) |
-| `409 Conflict` | `AUDIT_NOT_UNSCORABLE` | Admin `supersede` requested without unscorable or valid admin scope basis |
+| `409 Conflict` | `AUDIT_NOT_UNSCORABLE` | Admin `supersede` requested when audit is scorable (`T > 0`), incomplete, or in a disallowed status (`assigned`/`in_progress`/`retake_requested`/`closed`/`superseded`) |
 | `409 Conflict` | `REVIEW_INCOMPLETE`, `APPROVAL_BLOCKED` | Pending rules, missing evidence/N/A reason, or open retakes block approval |
 | `409 Conflict` | `AUDIT_LOCKED`, `INVALID_STATE_TRANSITION` | Mutation attempted after closure/superseded state or disallowed status transition |
 | `409 Conflict` | `BATCH_IMAGE_LIMIT_EXCEEDED`, `SUBMISSION_IMAGE_LIMIT_EXCEEDED` | Exceeds `20` unique images in an upload batch (`v3`) or legacy submission (`v2`) |
@@ -44,6 +44,6 @@ All HTTP errors preserve the canonical Batch 2 dual-compatible envelope (`backen
 | `412 Precondition Failed` | `PRECONDITION_FAILED` | Reserved strictly for stale `If-Match` / `expected_revision` revision mismatches on new state-changing commands |
 | `413 Content Too Large` | `PAYLOAD_TOO_LARGE` | Binary exceeds `10,485,760` bytes (`10 MiB`) or decoded pixels exceed `25,000,000` (`25 MP`) |
 | `415 Unsupported Media Type` | `UNSUPPORTED_MEDIA_TYPE` | Non-JPEG/PNG Batch 2–3 upload, animated/multi-frame image, or MIME/magic mismatch |
-| `422 Unprocessable Entity` | `VALIDATION_ERROR`, `MISSING_MANDATORY_HEADER`, `APPROVAL_REQUIRES_V3_CONTRACT`, `CHECKLIST_IMPORT_INVALID`, `MISSING_REQUIRED_VIEW`, `SUBMISSION_INCOMPLETE`, `FOREIGN_TASK_NOT_ALLOWED`, `DUPLICATE_TASK_SELECTION` | Schema errors, missing required `If-Match`/`Idempotency-Key` headers, incompatible `v2` payload targeting a `v3` audit, missing required angles, blank rejection reason, or invalid simulator task selection |
+| `422 Unprocessable Entity` | `VALIDATION_ERROR`, `MISSING_MANDATORY_HEADER`, `APPROVAL_REQUIRES_V3_CONTRACT`, `CHECKLIST_IMPORT_INVALID`, `MISSING_REQUIRED_VIEW`, `SUBMISSION_INCOMPLETE`, `FOREIGN_TASK_NOT_ALLOWED`, `DUPLICATE_TASK_SELECTION` | Schema errors, weak/invalid `If-Match` ETag syntax, mismatched `expected_revision` vs header, missing required `If-Match`/`Idempotency-Key` headers, incompatible `v2` payload targeting a `v3` audit, missing required angles, blank rejection reason, or invalid simulator task selection |
 | `429 Too Many Requests` | `RATE_LIMITED` | Login attempt rate-limit or bounded request rate-limit exceeded |
 | `503 Service Unavailable` | `SERVICE_UNAVAILABLE`, `STORAGE_UNAVAILABLE` | PostgreSQL or storage backend failure |

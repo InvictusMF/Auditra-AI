@@ -3,6 +3,7 @@
   "$id": "contracts/batch-3/schemas/score-simulation.schema.json",
   "title": "ScoreSimulationDto",
   "type": "object",
+  "additionalProperties": false,
   "required": [
     "audit_id",
     "original_score",
@@ -13,12 +14,18 @@
     "read_only"
   ],
   "properties": {
-    "audit_id": { "type": "string", "minLength": 1 },
+    "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
     "original_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
     "current_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
     "simulated_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
     "simulated_grade": { "type": "string", "enum": ["Excellent", "Good", "Needs improvement", "Poor"] },
-    "selected_task_ids": { "type": "array", "items": { "type": "string" } },
-    "read_only": { "type": "boolean", "const": true }
+    "grade_policy_note": { "type": ["string", "null"] },
+    "selected_task_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" }
+    },
+    "read_only": { "type": "boolean", "const": true },
+    "disclaimer": { "type": ["string", "null"] }
   }
 }

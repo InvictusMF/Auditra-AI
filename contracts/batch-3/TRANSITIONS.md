@@ -15,34 +15,31 @@ This document defines all 11 lifecycle state machines and non-negotiable transit
 |---|---|---|---|
 | `assigned` | `in_progress` | Assigned `DEALER` (upload evidence / save draft) | Active dealer owns outlet |
 | `assigned` | `submitted` | Assigned `DEALER` (`POST /submissions` initial) | All required view slots covered across batches (`0` pending upload intents) |
-| `assigned` | `superseded` | `ADMIN` (`POST /supersede`) | Reason provided; linked replacement audit created |
 | `in_progress` | `submitted` | Assigned `DEALER` (`POST /submissions` initial) | Complete view coverage (`0` open upload intents) |
-| `in_progress` | `superseded` | `ADMIN` (`POST /supersede`) | Reason provided; linked replacement audit created |
 | `submitted` | `in_review` | Assigned `AUDITOR` (record first decision) | Active assigned auditor != outlet dealer |
 | `submitted` | `retake_requested` | Assigned `AUDITOR` (`request_retake`) | Non-empty reason + future `retake_due_at` |
 | `submitted` | `review_completed` | Assigned `AUDITOR` (`v2` only `complete-review`) | Forbidden on `lifecycle_version="v3"` |
 | `submitted` | `correction_open` | Assigned `AUDITOR` (`v3` baseline approval) | `T > 0`, `>=1` confirmed failure with complete task spec, `0` pending/retake rules, `If-Match` + `Idempotency-Key` |
 | `submitted` | `closed` | Assigned `AUDITOR` (`v3` baseline approval) | `T > 0`, `0` confirmed failures (`P == T`, score `100.0`), `0` pending/retake rules |
-| `submitted` | `superseded` | `ADMIN` (`POST /supersede`) | Reasoned replacement (e.g., `T = 0` Unscorable after N/A approvals) |
+| `submitted` | `superseded` | `ADMIN` (`POST /supersede`) | **Strictly verified `T = 0` Unscorable** (`100%` rules decided as approved N/A, `0` pending/retake) + reason + `If-Match` + `Idempotency-Key` + linked replacement created |
 | `in_review` | `retake_requested` | Assigned `AUDITOR` (`request_retake`) | Reason + future `retake_due_at` |
 | `in_review` | `review_completed` | Assigned `AUDITOR` (`v2` only) | Forbidden on `v3` |
 | `in_review` | `correction_open` | Assigned `AUDITOR` (`v3` baseline approval) | `T > 0`, `>=1` confirmed failure + valid task specs |
 | `in_review` | `closed` | Assigned `AUDITOR` (`v3` baseline approval) | `T > 0`, `0` confirmed failures (`100.0`) |
-| `in_review` | `superseded` | `ADMIN` (`POST /supersede`) | `T = 0` Unscorable or admin reasoned supersede |
+| `in_review` | `superseded` | `ADMIN` (`POST /supersede`) | **Strictly verified `T = 0` Unscorable** (`all rules approved N/A`, `0` pending/retake) + reason + `If-Match` + `Idempotency-Key` + linked replacement created |
 | `retake_requested` | `resubmitted` | Assigned `DEALER` (`POST /submissions` `retake`) | All open retake rules satisfied |
-| `retake_requested` | `superseded` | `ADMIN` (`POST /supersede`) | Reasoned replacement |
 | `resubmitted` | `in_review` | Assigned `AUDITOR` (record decision) | Prior decisions on untouched rules preserved |
 | `resubmitted` | `retake_requested` | Assigned `AUDITOR` (`request_retake`) | Reason + future `retake_due_at` |
 | `resubmitted` | `review_completed` | Assigned `AUDITOR` (`v2` only) | Forbidden on `v3` |
 | `resubmitted` | `correction_open` | Assigned `AUDITOR` (`v3` baseline approval) | `T > 0`, `>=1` failure |
 | `resubmitted` | `closed` | Assigned `AUDITOR` (`v3` baseline approval) | `T > 0`, `0` failures (`100.0`) |
-| `resubmitted` | `superseded` | `ADMIN` (`POST /supersede`) | Reasoned replacement |
+| `resubmitted` | `superseded` | `ADMIN` (`POST /supersede`) | **Strictly verified `T = 0` Unscorable** (`all rules approved N/A`, `0` pending/retake) + reason + `If-Match` + `Idempotency-Key` + linked replacement created |
 | `correction_open` | `closed` | System (atomic on last resolved task) | Every issued corrective task for this audit has `status == "resolved"` |
 | `review_completed` | *(terminal)* | Immutable historical Batch 2 read-only | Never gains Batch 3 tasks or backfill |
 | `closed` | *(terminal)* | Immutable post-closure | Any new issue requires creating a new linked follow-up audit |
 | `superseded` | *(terminal)* | Historical audit preserved + excluded from active metrics | Points to `superseded_by_audit_id` |
 
-> **Unscorable Representation:** Rather than adding an ambiguous score column, an audit with `T = 0` cannot be approved (`409 AUDIT_UNSCORABLE`, surfaced in `/approval-preview` with `unscorable: true`). Resolving it requires an admin `POST /supersede`, moving the old audit atomically to `status = "superseded"` with `unscorable_reason` / `superseded_by_audit_id`.
+> **Unscorable Representation & Strict `supersede` Policy:** Rather than adding an ambiguous score column, an audit with `T = 0` (all rules approved N/A, `0` pending/retake) cannot be approved (`409 AUDIT_UNSCORABLE`, surfaced in `/approval-preview` with `unscorable: true`). **Only verified `T = 0` Unscorable audits may transition via `POST /supersede`** to `superseded` with `superseded_by_audit_id`; an admin reason alone MUST NOT supersede an otherwise scorable (`T > 0`) or incomplete audit (`409 AUDIT_NOT_UNSCORABLE`) unless a broader policy is explicitly agreed in a future contract revision.
 
 ---
 
@@ -120,11 +117,11 @@ This document defines all 11 lifecycle state machines and non-negotiable transit
 
 | From | To | Guard |
 |---|---|---|
-| *(new)* | `issued` | `POST /upload-intents` reserves unique slot & short-lived private staging key (`ttl = 900s`) |
-| `issued` | `finalized` | `POST /upload-intents/{id}/finalize` passes auth, SHA-256, magic bytes, full Pillow decode, 25 MP, dHash |
-| `issued` | `expired` | `now_utc > expires_at` -> finalize returns `410 UPLOAD_INTENT_EXPIRED` (staging object eligible for cleanup) |
+| *(new)* | `issued` | `POST /upload-intents` checks parent `batch.revision`, reserves staging slot (`direct_put` sets `upload_url` & `required_headers`; `local_multipart` keeps `upload_url = null`, ttl `900s`) |
+| `issued` | `finalized` | `POST /upload-intents/{id}/finalize` passes auth, SHA-256, magic bytes, full Pillow decode, 25 MP, dHash; creates immutable `evidence` once and binds `finalized_evidence_id` |
+| `issued` | `expired` | `now_utc > expires_at` -> finalize returns `410 UPLOAD_INTENT_EXPIRED`; expired grants are never re-opened on the same ID — safe renewal creates a fresh `issued` intent with `supersedes_intent_id` under batch row lock without creating duplicate `evidence` |
 | `issued` | `failed` | Corrupt bytes / SHA-256 mismatch / media mismatch (`400`/`409`/`415`), cleans up staging file |
-| `finalized` | *(terminal)* | Replay with matching `Idempotency-Key` returns cached DTO after auth check; reuse fails `409 INTENT_ALREADY_FINALIZED` |
+| `finalized` | *(terminal)* | Replay with matching `Idempotency-Key` returns cached DTO after auth check; renewal/reuse fails `409 INTENT_ALREADY_FINALIZED` |
 
 ---
 
@@ -133,13 +130,14 @@ This document defines all 11 lifecycle state machines and non-negotiable transit
 | From | To | Owner & Guard |
 |---|---|---|
 | *(new)* | `pending` | Created atomically on `/submissions` (`initial`/`retake`) or `/tasks/{id}/proof` (`correction_comparison`) |
-| `pending` | `completed` | Short-circuit only if worker determines `manual_only` or missing privacy clearance (without Gemini call; `manual_only` returns safe no-AI handoff, or `failed`/`blocked` with zero retries) |
-| `pending` | `processing` | Worker (`FOR UPDATE SKIP LOCKED`) sets `claim_token`, `lease_expires_at`, increments `attempt_count` |
-| `processing` | `pending` | Lease expired or retryable failure (`attempt_count < max_attempts=3`) with `Retry-After` / backoff |
+| `pending` | `completed` | **Worker short-circuit (`0` Gemini calls):** applies cleanly to either `manual_only` rules OR `privacy_disposition IN ('blocked_consent_absent', 'blocked_consent_withdrawn', 'blocked_uncertain_masking', 'blocked_insufficient_clearance')`; persists `processing_status = "completed"`, `proposed_outcome = "needs_review"`, `error_code = null`, `retryable = false`, leaving manual auditor review active with zero false provider outage |
+| `pending` | `processing` | Worker (`FOR UPDATE SKIP LOCKED`, only when `manual_only` is false AND `privacy_disposition == 'cleared'`) sets `claim_token`, `lease_expires_at`, increments `attempt_count` |
+| `processing` | `pending` | Lease expired or retryable vision failure (`attempt_count < max_attempts=3`) with `Retry-After` / backoff |
 | `processing` | `completed` | Fenced write matching `claim_token`; produces immutable `analysis_findings` (late completion never overwrites newer `submission_version` or existing human decision) |
-| `processing` | `provider_unavailable` | Terminal transient exhaustion or non-retryable quota/auth/credentials (`proposed_outcome=null`) |
-| `processing` | `failed` | Non-retryable invalid image, malformed JSON, unauthorized `evidence_id`, missing required reference |
-| `provider_unavailable` / `failed` | `pending` | Manual authorized retry (`POST /jobs/{id}/retry`) only when retryable & consent valid |
+| `processing` | `provider_unavailable` | Actual Gemini transient exhaustion or quota/auth/credential outage (`proposed_outcome=null`, typed vision error code e.g. `service_unavailable` / `missing_credentials`) |
+| `processing` | `failed` | Non-retryable invalid image, malformed JSON, `invalid_evidence_ref`, missing required reference |
+| `completed` (privacy-blocked) | `pending` | Explicit `POST /jobs/{id}/retry` ONLY allowed after privacy prerequisite changes (`privacy_consents` granted / masking cleared); returns `409 PRIVACY_CONSENT_REQUIRED` while prerequisite remains unmet |
+| `provider_unavailable` / `failed` | `pending` | Manual authorized retry (`POST /jobs/{id}/retry`) only when retryable/remediated AND `privacy_disposition == 'cleared'` |
 
 ---
 

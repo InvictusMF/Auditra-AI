@@ -4,6 +4,7 @@
   "submission_id": "sub_demo_01",
   "submission_type": "initial",
   "status": "open",
+  "revision": 1,
   "max_images": 20,
   "uploaded_count": 2,
   "evidence_ids": ["ev_demo_21", "ev_demo_22"],

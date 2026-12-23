@@ -24,21 +24,21 @@ This handoff extracts the exact integration interface changes proposed for **Faa
 
 ### 3. Required Forwarded Headers (`proxy.ts`)
 - **Inbound to backend:** Forward `If-Match` and `Idempotency-Key` (in addition to `Accept`, `Content-Type`, `Content-Length`, `Origin`, `X-CSRF-Token`, `Cookie`).
-- **Outbound to browser:** Forward `ETag` and `Content-Disposition` cleanly (preserving attachment filenames on PDF downloads).
+- **Outbound to browser:** Forward `ETag`, optional `X-Idempotent-Replay`, and `Content-Disposition` cleanly (preserving attachment filenames on PDF downloads).
 
-### 4. `ETag` & `If-Match` Handling
-- Every `GET /audits/{id}`, `GET /audits/{id}/review`, `GET /audits/{id}/approval-preview`, and `GET /tasks/{id}` returns an `ETag` header (`"7"`) plus `revision` field.
-- Mutations (`complete-review`, `tasks/{id}/decision`, `supersede`) send `If-Match: "<revision>"`.
-- On **`412 PRECONDITION_FAILED`**, `apps/web` **must preserve the auditor's unsent form edits** (reason, task specs) and display a conflict reload/reconcile banner — never silently discarding user input or retrying blindly.
+### 4. Strong `ETag` & `If-Match` Handling
+- Every `GET /audits/{id}`, `GET /audits/{id}/review`, `GET /audits/{id}/approval-preview`, `GET /audits/{id}/draft`, `GET /upload-batches/{batch_id}`, and `GET /tasks/{id}` returns a **strong opaque integer `ETag: "<revision>"`** header (`"7"`) plus numeric `revision`. Weak ETags (`W/"..."`) are never accepted.
+- Mutations send **`If-Match: "<revision>"`** targeting the authoritative resource (`audit.revision` for audit/batch-create/submit/decision/complete-review/supersede, `batch.revision` for upload intents/finalize, `draft.revision` for draft/links, and `task.revision` for `tasks/{id}/start`, `/proof-evidence`, `/proof`, and `/decision`).
+- On **`412 PRECONDITION_FAILED`**, `apps/web` **must preserve the user's unsent form edits** (reason, task specs, proof selection) and display a conflict reload/reconcile banner — never silently discarding user input or retrying blindly.
 
-### 5. `Idempotency-Key` Behavior
-- Generate a fresh per-attempt UUID key on button submit (preventing double-click duplicates cleanly); keep the same key ONLY when retrying the **identical** failed network request, and generate a new key after any edit (`409 IDEMPOTENCY_CONFLICT` fires if content changes under the same key).
+### 5. `Idempotency-Key` & Exact Replay Behavior
+- Generate a fresh per-attempt UUID key on button submit (preventing double-click duplicates cleanly); keep the same key ONLY when retrying the **identical** failed network request (the backend returns the **exact original response body** with zero added body fields, and MAY attach `X-Idempotent-Replay: true`). Generate a new key after any edit (`409 IDEMPOTENCY_CONFLICT` fires if content changes under the same key).
 
 ### 6. Error Envelope Compatibility
 - All new HTTP errors preserve `{ error: { code, message, details, request_id }, detail }` so existing `parseStructuredApiError` works unchanged across every Batch 3 screen.
 
 ### 7. Upload Flow (`>20`-image & `>4.5 MiB` Hosted Proxy Path)
-- Multi-batch wizard queries `GET /capture-plan`, captures consent via `POST /consent`, opens an `upload_batches` container (`<=20` unique files per batch), and uses `POST /upload-intents` -> signed PUT -> `finalize` (or direct multipart `/evidence` in local mode) before deliberate single `POST /submissions`.
+- Multi-batch wizard queries `GET /capture-plan`, captures consent via `POST /consent` (`If-Match: "<audit.revision>"`), opens an `upload_batches` container (`<=20` unique files per batch), and uses `POST /upload-intents` (`upload_mode`, `upload_url`, `required_headers`, `expires_at`) -> signed PUT -> `finalize` (or direct multipart `/evidence` in `local_multipart` mode, renewing expired intents safely via `supersedes_intent_id`) before deliberate single `POST /submissions`.
 
 ### 8. Role-Based UI Requirements
 - `ADMIN`: Import preview (showing `5` groups / `26` focus areas / `54` questions / `2` missing answer-type blockers), version diff, `supersede` link on `T=0` audits, read-only oversight.
@@ -83,7 +83,7 @@ Optional additive fields on `AnalysisJobInput` and `ProposedFindingV2`:
 - When `verification_mode == "manual_only"`, `VisionAnalysisService.analyze_job` MUST short-circuit cleanly with `provider_calls = 0`: `processing_status = "completed"`, `proposed_outcome = "needs_review"`, `advisory_only = true`, `bounding_regions = []`, `observation = "Rule requires manual auditor verification; visual AI skipped."`.
 
 ### 5. Privacy Boundary
-- The worker runs `privacy_pipeline` (consent check, EXIF strip, orientation normalization, sensitive masking) BEFORE constructing `AnalysisJobInput`. If privacy clearance is missing/withdrawn or masking strips essential evidence, the worker skips Gemini cleanly (`0` provider calls). Vision must still forbid face recognition, personal attributes, or identity matching inside `b3-v1.0` prompts.
+- The worker runs `privacy_pipeline` (consent check, EXIF strip, orientation normalization, sensitive masking) BEFORE constructing `AnalysisJobInput`. If external consent is absent/withdrawn, masking is uncertain, or clearance is incomplete, the worker records a worker-level `privacy_disposition` and returns `processing_status = "completed"`, `proposed_outcome = "needs_review"`, `error_code = null`, `retryable = false` (`0` Gemini calls) — NEVER reusing `missing_credentials` or `provider_unavailable`. Vision still forbids face recognition, personal attributes, or identity matching inside `b3-v1.0` prompts.
 
 ### 6. Proof Comparison Behavior (`job_purpose == "correction_comparison"`)
 - `original_evidence_items` = failing baseline ("BEFORE"); `evidence_items` = dealer's new correction proof ("AFTER").

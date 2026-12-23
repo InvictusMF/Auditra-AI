@@ -11,7 +11,7 @@ Exactly three roles exist: `ADMIN`, `AUDITOR`, `DEALER`. Every authenticated req
 | Action / Resource | `ADMIN` | `AUDITOR` | `DEALER` | Enforced Boundaries & Redaction |
 |---|---|---|---|---|
 | **Checklist import (`preview` / `import` / `diff` / `reference-approvals` / `publish` / `clone`)** | **Allow** | `403` | `403` | Company/platform admin active session only |
-| **Audit assignment, reassignment, deadline revision, `supersede` unscorable** | **Allow** | `403` | `403` | Assigned auditor MUST be active `AUDITOR` and `!= outlet.assigned_dealer_user_id` |
+| **Audit assignment, reassignment, deadline revision, `supersede` verified `T=0` unscorable audit** | **Allow** | `403` | `403` | Assigned auditor MUST be active `AUDITOR` and `!= outlet.assigned_dealer_user_id`; `supersede` restricted strictly to `T = 0` Unscorable (`409 AUDIT_NOT_UNSCORABLE` otherwise) |
 | **Read `GET /audits/{id}` & `GET /audits/{id}/history`** | **Allow (all)** | **Allow (assigned audits only)** | **Allow (own assigned outlet audits only)** | `DEALER`: redacts unapproved draft AI findings, internal auditor notes, model/prompt traces, and private reuse notes |
 | **Read `GET /audits/{id}/review`, `GET /jobs`, `POST /jobs/{id}/retry`** | **Allow (read-only `/review` & `/jobs`; safe job retry permitted)** | **Allow (assigned audits only)** | **`403`** | Dealers never inspect draft AI findings or internal job queues |
 | **Capture plan, `POST /consent`, `upload-batches`, `upload-intents`, `/evidence`, `/draft`, `/submissions`** | `403` | `403` | **Allow (own assigned outlet audits only)** | Rechecked under `SELECT ... FOR UPDATE` on `audits` |

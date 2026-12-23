@@ -21,10 +21,14 @@ Every new evidence, reference, and correction-proof upload enforces:
 - **Exact Byte Ceiling:** `1` to **`10,485,760` bytes** (`10 MiB`); `10,485,761` bytes returns `413 PAYLOAD_TOO_LARGE`.
 - **Full Pixel Decode & Safety:** Magic-byte check -> Pillow `verify()` + full `load()` decode -> static single-frame check (`415` if animated) -> EXIF transpose orientation awareness -> **`width * height <= 25,000,000`** (`25 MP`, else `413`).
 - **Hosted Private Signed Staging (`S3` mode):** Clears Vercel's `~4.5 MiB` serverless proxy body limit cleanly:
-  1. `POST /upload-intents` authenticates the dealer, verifies batch slot availability (`< 20`), validates declared `media_type`, `byte_size <= 10485760`, `sha256_hex`, and issues a **15-minute** (`900s`) private staging PUT target (server-scoped key under `auditra/staging/...` — zero public ACL, zero public read URL).
-  2. Client PUTs bytes directly to the signed private staging target.
-  3. `POST /upload-intents/{intent_id}/finalize` authenticates caller + CSRF, reads object from private staging, enforces exact SHA-256 + magic bytes + Pillow full decode + 25 MP + dHash checks, moves/copies bytes to immutable durable private evidence key (`ev_<hex>.<ext>`), updates `draft` & `upload_batch`, deletes staging object.
-- **Local Development Mode (`local` storage):** `POST /upload-intents` may return `upload_mode: "local_multipart"` or stage directly via `LocalEvidenceStorage` (`temp file -> fsync -> os.replace`) with **zero hosted S3/cloud dependencies**.
+  1. `POST /upload-intents` authenticates the dealer, requires parent `If-Match: "<batch.revision>"` + `Idempotency-Key`, verifies batch slot availability (`< 20`), validates `declared_media_type`, `declared_byte_size <= 10485760`, `declared_sha256_hex`, and returns an `UploadIntentDto` with **`upload_mode: "direct_put"`**, **`upload_url`** (15-minute `900s` presigned private staging PUT URL, zero public read URL), **`required_headers`** (e.g. `{"Content-Type": "image/jpeg"}`), and **`expires_at`**.
+  2. Client PUTs bytes directly to `upload_url` with `required_headers`.
+  3. `POST /upload-intents/{intent_id}/finalize` authenticates caller + CSRF, checks `If-Match` / `Idempotency-Key`, reads object from private staging, enforces exact `declared_sha256_hex` + magic bytes + Pillow full decode + 25 MP + dHash checks, moves/copies bytes to immutable durable private evidence key (`ev_<hex>.<ext>`), binds `finalized_evidence_id` uniquely on `upload_intents`, updates `draft` & `upload_batch`, and deletes the staging object.
+- **Local Development Mode (`local` storage):** `POST /upload-intents` returns **`upload_mode: "local_multipart"`**, **`upload_url: null`**, **`required_headers: {}`**, and **`expires_at`** (no remote S3 URL is issued or required; bytes upload directly via `POST /audits/{id}/evidence`).
+- **Safe Expired Upload Grant Renewal Without Duplicate Evidence Creation:**
+  - When an `issued` intent passes `expires_at` (`410 UPLOAD_INTENT_EXPIRED` on `/finalize`), the expired row is never re-issued or overwritten in place with a second URL.
+  - Instead, the client calls `POST /upload-intents` with **`supersedes_intent_id`** referencing the expired intent, a fresh `Idempotency-Key`, and `If-Match: "<batch.revision>"`.
+  - Under `SELECT ... FOR UPDATE` on `upload_batches` and `upload_intents`: (a) if the referenced intent is already `finalized`, fail immediately with `409 INTENT_ALREADY_FINALIZED` (guaranteeing zero duplicate `evidence` rows!); (b) if another active un-expired replacement already references `supersedes_intent_id` (`ux_upload_intents_supersedes`), return `409 CONFLICT`; (c) otherwise transition the expired row to `status = "expired"`, queue async cleanup of any partial staging object, and insert one fresh `issued` intent at `batch.revision + 1`!
 
 ---
 
@@ -37,9 +41,9 @@ Every new evidence, reference, and correction-proof upload enforces:
 | **3. 21st image in a new batch (`POST /upload-batches`)** | **Accepted (`201`)**; total audit images becomes `21+` within one logical `v3` audit draft. |
 | **4. `10,485,760` bytes valid JPEG/PNG** | **Accepted (`201`)**. |
 | **5. `10,485,761` bytes** | **Rejected (`413 PAYLOAD_TOO_LARGE`)** before storing durable evidence. |
-| **6. Interrupted upload before `finalize`** | Draft & prior batches remain intact; unfinalized `issued` intent expires cleanly after 15 min without blocking new intents (though blocks `POST /submissions` until finalized/cancelled or expired cleanup runs). |
-| **7. Stale upload intent (`> 15 min` old)** | `POST /finalize` returns **`410 UPLOAD_INTENT_EXPIRED`**, deletes orphaned staging object if any, leaves draft intact. |
-| **8. Repeated `POST /finalize` with same `Idempotency-Key`** | Returns cached `201 UploadedEvidenceV3Dto` after reauthorizing caller; new key on already-finalized intent returns `409 INTENT_ALREADY_FINALIZED`. |
+| **6. Interrupted upload before `finalize`** | Draft & prior batches remain intact; unfinalized `issued` intent expires cleanly after 15 min without blocking renewal (`supersedes_intent_id`), while blocking `POST /submissions` until finalized/cancelled or expired. |
+| **7. Stale upload intent (`> 15 min` old)** | `POST /finalize` returns **`410 UPLOAD_INTENT_EXPIRED`** and triggers orphan staging cleanup; dealer renews safely via `supersedes_intent_id` without creating duplicate evidence. |
+| **8. Repeated `POST /finalize` with same `Idempotency-Key`** | Reauthorizes caller first (Section 4 precedence), then replays cached `201 UploadedEvidenceV3Dto`; new key on already-finalized intent returns `409 INTENT_ALREADY_FINALIZED`. |
 | **9. Cross-outlet evidence ID attached to draft/link** | **Rejected (`403 FORBIDDEN` / `409 CROSS_OUTLET_EVIDENCE`)**. |
 | **10. Final submit with missing required angle/view slot** | **Rejected (`422 MISSING_REQUIRED_VIEW`)** listing exact missing `(rule_id, view_slot_id)` items without creating `submissions` or `analysis_jobs`. |
-| **11. Concurrent final submission calls** | Serialized under `SELECT ... FOR UPDATE` on `audits`; identical key replays original `202` receipt; second key sees `submitted` status -> **`409 INVALID_STATE_TRANSITION`**, zero duplicate `analysis_jobs`. |
+| **11. Concurrent final submission calls** | Serialized under `SELECT ... FOR UPDATE` on `audits`; identical key replays original `202` receipt; second key sees `submitted` status -> **`409 INVALID_STATE_TRANSITION`** (or `412 PRECONDITION_FAILED` if stale `If-Match`), zero duplicate `analysis_jobs`. |

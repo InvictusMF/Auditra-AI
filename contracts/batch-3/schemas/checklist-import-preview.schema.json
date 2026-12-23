@@ -3,6 +3,7 @@
   "$id": "contracts/batch-3/schemas/checklist-import-preview.schema.json",
   "title": "ImportPreviewDto",
   "type": "object",
+  "additionalProperties": false,
   "required": [
     "source_fingerprint",
     "group_count",
@@ -14,17 +15,19 @@
     "rows"
   ],
   "properties": {
-    "source_fingerprint": { "type": "string", "minLength": 16 },
+    "source_fingerprint": { "type": "string", "minLength": 16, "pattern": "^[0-9a-f]+$" },
     "group_count": { "type": "integer", "minimum": 1 },
     "focus_area_count": { "type": "integer", "minimum": 1 },
     "question_count": { "type": "integer", "minimum": 1 },
     "missing_answer_type_count": { "type": "integer", "minimum": 0 },
     "validation_errors": { "type": "array" },
-    "warnings": { "type": "array", "items": { "type": "string" } },
+    "warnings": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "rows": {
       "type": "array",
+      "minItems": 1,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": [
           "source_group_id",
           "source_focus_id",
@@ -38,11 +41,17 @@
           "answer_type_status"
         ],
         "properties": {
-          "source_group_id": { "type": "string", "minLength": 1 },
-          "source_focus_id": { "type": "string", "minLength": 1 },
-          "source_question_id": { "type": "string", "minLength": 1 },
-          "stable_key": { "type": "string", "minLength": 1 },
+          "source_group_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "source_focus_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "source_question_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "stable_key": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+          "title": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
           "verification_mode": { "type": "string", "enum": ["visual_only", "mixed", "manual_only"] },
+          "required_views": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" }
+          },
           "weight": { "type": "integer", "minimum": 1 },
           "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
           "na_eligible": { "type": "boolean" },
