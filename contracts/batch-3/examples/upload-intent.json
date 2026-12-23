@@ -1,6 +1,7 @@
 {
   "intent_id": "int_demo_23",
   "batch_id": "batch_demo_02",
+  "batch_revision": 2,
   "audit_id": "aud_demo_01",
   "rule_id": "r_sign",
   "view_slot_id": "slot_sign_frontage",

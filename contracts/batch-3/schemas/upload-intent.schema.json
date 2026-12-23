@@ -7,6 +7,7 @@
   "required": [
     "intent_id",
     "batch_id",
+    "batch_revision",
     "audit_id",
     "rule_id",
     "upload_mode",
@@ -21,6 +22,7 @@
   "properties": {
     "intent_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
     "batch_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "batch_revision": { "type": "integer", "minimum": 1 },
     "audit_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
     "rule_id": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
     "view_slot_id": { "type": ["string", "null"] },
