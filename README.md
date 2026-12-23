@@ -176,8 +176,17 @@ Run backend tests only against disposable `_test` databases (`AUDITRA_TEST_DATAB
 
 **Privacy boundaries:** Private evidence streams only via authenticated `private, no-store` routes without public URLs. Only the historical offline evaluation set received one-off face/EXIF redaction; **runtime uploads are sent to Gemini unredacted** when `AUDITRA_GEMINI_API_KEY` is configured.
 
-**Docs:** [`backend/README.md`](backend/README.md) · [`apps/web/README.md`](apps/web/README.md) · [`docs/development.md`](docs/development.md) · [`docs/ai-vision-architecture.md`](docs/ai-vision-architecture.md) · [`contracts/batch-2/README.md`](contracts/batch-2/README.md)
+**Docs:** [`backend/README.md`](backend/README.md) · [`apps/web/README.md`](apps/web/README.md) · [`docs/development.md`](docs/development.md) · [`docs/ai-vision-architecture.md`](docs/ai-vision-architecture.md) · [`contracts/batch-2/README.md`](contracts/batch-2/README.md) · [`contracts/batch-3/README.md`](contracts/batch-3/README.md) · [`docs/reports/batch-3-verification.md`](docs/reports/batch-3-verification.md)
 
-**Planned next steps:** Dealership-specific checklist criteria, balanced non-compliant examples, approved reference baselines, and presigned hosted uploads.
+### Batch 3 dealership lifecycle & rollback
+
+New Batch 3 routes in `apps/web` (preserving Batch 1–2 `v2` compatibility and read-only legacy `review_completed`):
+
+- **Admin:** `/admin/checklists/import` (private `.xlsx` dry-run preview & draft commit), version diff panel on `/admin/checklists/[checklistId]/versions/[version]`, `v3` assignment selector on `/admin/audits`, and `T=0` unscorable `supersede` replacement + read-only reports/jobs on `/admin/audits/[auditId]`.
+- **Dealer:** Mobile-first `CaptureWizardV3` on `/dealer/audits/[auditId]` (explicit consent grant/withdraw, bounded 20-image multi-batch `upload-intents` / `finalize`, shared-view links, manual-only guidance, single deliberate final submit).
+- **Auditor:** Priority-sorted queue on `/auditor`; reuse candidate disposition, box suppression, approval preview (pending-as-pass guard), and single atomic `complete-review` (`If-Match` + `Idempotency-Key`, preserving unsent edits on `412`) on `/auditor/audits/[auditId]`.
+- **Cross-role:** `/tasks` & `/tasks/[taskId]` (dealer proof upload/resubmit; auditor side-by-side accept/reject; Admin strictly read-only), `/analytics` (IST date filters, current-score tie rankings hidden from dealers, read-only what-if simulator), `/notifications`, and `/reports` (immutable Baseline/Interim/Final private PDF snapshots).
+
+**Zero-cost local demo & rollback:** Run with `AUDITRA_GEMINI_API_KEY=` (empty) and `AUDITRA_ANALYSIS_AUTO_DISPATCH=false` alongside `uv run python -m auditra.worker --once`. Frontend Batch 3 changes are isolated to `apps/web/`, `README.md`, and `docs/reports/batch-3-verification.md` — reverting the PR cleanly restores the Batch 2 UI without database changes. Hosted Vercel `~4.5 MiB` serverless payload ceilings require `upload_mode: "direct_put"` with S3-compatible storage for `10 MiB` hosted uploads. **Runtime status:** see [`docs/reports/batch-3-verification.md`](docs/reports/batch-3-verification.md) for current backend privacy/RBAC/preview blockers prior to production rollout.
 
 **Team:** Muhammad Faaiz Ansari ([@InvictusMF](https://github.com/InvictusMF), frontend) · Uchit Bhirud ([@uchitbhirud2007-boop](https://github.com/uchitbhirud2007-boop), backend & annotations) · Veer Bora ([@veerbora019-star](https://github.com/veerbora019-star), vision & evaluation). No `LICENSE` file is committed in this repository; ask maintainers via [GitHub issues](https://github.com/InvictusMF/Auditra-AI/issues) or [pull requests](https://github.com/InvictusMF/Auditra-AI/pulls) before assuming redistribution terms.
