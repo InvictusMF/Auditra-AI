@@ -10,6 +10,11 @@
   "rule_criterion": "Showroom product display stand must keep demo units upright and aisle clear of cartons.",
   "required_view": "Wide front view of the full product display bay and surrounding floor.",
   "na_eligible": false,
+  "job_purpose": "initial_review",
+  "verification_mode": "visual_only",
+  "proof_id": null,
+  "approved_instruction": null,
+  "original_evidence_items": [],
   "evidence_items": [
     {
       "evidence_id": "ev_b3_02_bay",

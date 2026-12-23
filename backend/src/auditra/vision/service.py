@@ -17,11 +17,13 @@ from auditra.vision.contracts import (
     AnalysisJobInput,
     AnalysisJobResult,
     BoundingRegion,
+    JobPurpose,
     ProcessingStatus,
     ProposedFindingV2,
     ProposedOutcome,
     QualityWarning,
     TokenUsage,
+    VerificationMode,
 )
 from auditra.vision.gemini import GeminiVisionAnalyzer, filter_valid_bounding_regions
 from auditra.vision.prompts import UnsupportedPromptVersionError, validate_prompt_version
@@ -35,6 +37,7 @@ from auditra.vision.rules import validate_job_rule_inputs
 logger = logging.getLogger(__name__)
 
 MAX_OBSERVATION_LENGTH = 500
+_UNSET = object()
 
 TRANSIENT_PROVIDER_ERROR_CODES: frozenset[str] = frozenset(
     {
@@ -258,7 +261,7 @@ class VisionAnalysisService:
         evidence_ids: list[str] | None = None,
         bounding_regions: list[BoundingRegion] | None = None,
         quality_warnings: Sequence[QualityWarning] = (),
-        model_name: str | None = None,
+        model_name: str | None | object = _UNSET,
         prompt_version: str | None = None,
         error_code: str | None = None,
         retryable: bool = False,
@@ -267,6 +270,11 @@ class VisionAnalysisService:
         token_usage: TokenUsage | None = None,
     ) -> AnalysisJobResult:
         authorized_evidence_ids = [item.evidence_id for item in job.evidence_items]
+        resolved_model_name = (
+            self._effective_model_name(job)
+            if model_name is _UNSET
+            else model_name  # type: ignore[assignment]
+        )
         finding = ProposedFindingV2(
             finding_id=_new_finding_id(),
             job_id=job.job_id,
@@ -274,6 +282,8 @@ class VisionAnalysisService:
             rule_id=job.rule_id,
             submission_id=job.submission_id,
             submission_version=job.submission_version,
+            job_purpose=job.job_purpose,
+            proof_id=job.proof_id,
             evidence_ids=(
                 evidence_ids if evidence_ids is not None else authorized_evidence_ids
             ),
@@ -283,7 +293,7 @@ class VisionAnalysisService:
             bounding_regions=bounding_regions if bounding_regions is not None else [],
             quality_warnings=list(quality_warnings),
             advisory_only=True,
-            model_name=model_name if model_name is not None else self._effective_model_name(job),
+            model_name=resolved_model_name,
             prompt_version=(
                 prompt_version if prompt_version is not None else job.prompt_version
             ),
@@ -356,12 +366,38 @@ class VisionAnalysisService:
             or getattr(raw_finding, "rule_id", None) != job.rule_id
             or getattr(raw_finding, "submission_id", None) != job.submission_id
             or getattr(raw_finding, "submission_version", None) != job.submission_version
+            or getattr(raw_finding, "proof_id", None) != job.proof_id
         ):
             return self._build_terminal_result(
                 job,
                 processing_status=ProcessingStatus.FAILED,
                 proposed_outcome=None,
-                observation="Vision analyzer returned mismatched job, audit, rule, or submission identifiers.",
+                observation="Vision analyzer returned mismatched job, audit, rule, submission, or proof identifiers.",
+                quality_warnings=aggregated_warnings,
+                error_code="schema_validation_failed",
+                retryable=False,
+                started_at=started_at,
+            )
+
+        raw_job_purpose = getattr(raw_finding, "job_purpose", None)
+        if raw_job_purpose is None:
+            if job.job_purpose == JobPurpose.CORRECTION_COMPARISON:
+                return self._build_terminal_result(
+                    job,
+                    processing_status=ProcessingStatus.FAILED,
+                    proposed_outcome=None,
+                    observation="Vision analyzer omitted job_purpose for a correction_comparison job.",
+                    quality_warnings=aggregated_warnings,
+                    error_code="schema_validation_failed",
+                    retryable=False,
+                    started_at=started_at,
+                )
+        elif raw_job_purpose != job.job_purpose:
+            return self._build_terminal_result(
+                job,
+                processing_status=ProcessingStatus.FAILED,
+                proposed_outcome=None,
+                observation="Vision analyzer returned a mismatched job_purpose.",
                 quality_warnings=aggregated_warnings,
                 error_code="schema_validation_failed",
                 retryable=False,
@@ -626,6 +662,8 @@ class VisionAnalysisService:
             rule_id=job.rule_id,
             submission_id=job.submission_id,
             submission_version=job.submission_version,
+            job_purpose=job.job_purpose,
+            proof_id=job.proof_id,
             evidence_ids=deduped_evidence_ids,
             processing_status=status,
             proposed_outcome=validated_outcome,
@@ -650,6 +688,22 @@ class VisionAnalysisService:
         started_at = time.monotonic()
         validated_job = _validate_job_input(job)
 
+        if validated_job.verification_mode == VerificationMode.MANUAL_ONLY:
+            return self._build_terminal_result(
+                validated_job,
+                processing_status=ProcessingStatus.COMPLETED,
+                proposed_outcome=ProposedOutcome.NEEDS_REVIEW,
+                observation="Rule requires manual auditor verification; visual AI skipped.",
+                evidence_ids=[item.evidence_id for item in validated_job.evidence_items],
+                bounding_regions=[],
+                quality_warnings=[],
+                model_name=None,
+                error_code=None,
+                retryable=False,
+                started_at=started_at,
+                token_usage=None,
+            )
+
         if validate_job_rule_inputs(validated_job) == "missing_reference_image":
             return self._build_terminal_result(
                 validated_job,
@@ -665,6 +719,31 @@ class VisionAnalysisService:
             )
 
         if not validated_job.evidence_items:
+            if validated_job.job_purpose == JobPurpose.CORRECTION_COMPARISON:
+                observation = (
+                    "No corrective proof photographs were supplied for AFTER comparison. "
+                    "Submit a new corrective proof photograph; an approved reference image "
+                    "cannot substitute for corrective proof."
+                    if validated_job.reference_image is not None
+                    else (
+                        "No corrective proof photographs were supplied for AFTER comparison. "
+                        "Retake and submit a current corrective proof photograph matching the required view."
+                    )
+                )
+                return self._build_terminal_result(
+                    validated_job,
+                    processing_status=ProcessingStatus.COMPLETED,
+                    proposed_outcome=ProposedOutcome.INSUFFICIENT_EVIDENCE,
+                    observation=observation,
+                    evidence_ids=[],
+                    bounding_regions=[],
+                    quality_warnings=[],
+                    model_name=None,
+                    error_code=None,
+                    retryable=False,
+                    started_at=started_at,
+                    token_usage=None,
+                )
             return self._build_terminal_result(
                 validated_job,
                 processing_status=ProcessingStatus.COMPLETED,
@@ -680,6 +759,45 @@ class VisionAnalysisService:
                 retryable=False,
                 started_at=started_at,
             )
+
+        for original_item in validated_job.original_evidence_items:
+            try:
+                self._run_quality_check(original_item.image_bytes, original_item.media_type)
+            except UnreadableImageError:
+                logger.warning(
+                    "Unreadable original evidence image rejected for job_id=%s rule_id=%s evidence_id=%s",
+                    validated_job.job_id,
+                    validated_job.rule_id,
+                    original_item.evidence_id,
+                )
+                return self._build_terminal_result(
+                    validated_job,
+                    processing_status=ProcessingStatus.FAILED,
+                    proposed_outcome=None,
+                    observation=(
+                        f"Original evidence image '{original_item.evidence_id}' is corrupt, "
+                        "unreadable, or does not match its declared media type."
+                    ),
+                    error_code="invalid_image",
+                    retryable=False,
+                    started_at=started_at,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Unexpected quality check failure on original evidence for job_id=%s rule_id=%s (%s)",
+                    validated_job.job_id,
+                    validated_job.rule_id,
+                    type(exc).__name__,
+                )
+                return self._build_terminal_result(
+                    validated_job,
+                    processing_status=ProcessingStatus.FAILED,
+                    proposed_outcome=None,
+                    observation="Local image quality assessment failed unexpectedly.",
+                    error_code="internal_error",
+                    retryable=False,
+                    started_at=started_at,
+                )
 
         collected_warnings: list[QualityWarning] = []
         for item in validated_job.evidence_items:

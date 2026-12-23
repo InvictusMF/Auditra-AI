@@ -1,4 +1,4 @@
-"""Typed Batch 1 and Batch 2 vision analysis contracts.
+"""Typed Batch 1, Batch 2, and Batch 3 vision analysis contracts.
 
 This module intentionally has zero runtime dependencies on FastAPI, database
 connections, filesystem paths, or external AI SDKs.
@@ -36,6 +36,22 @@ class ProposedOutcome(StrEnum):
     FAIL = "fail"
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"
     NEEDS_REVIEW = "needs_review"
+
+
+class JobPurpose(StrEnum):
+    """Batch 3 purpose distinguishing initial/retake reviews from correction comparisons."""
+
+    INITIAL_REVIEW = "initial_review"
+    RETAKE_REVIEW = "retake_review"
+    CORRECTION_COMPARISON = "correction_comparison"
+
+
+class VerificationMode(StrEnum):
+    """Batch 3 rule verification mode controlling AI eligibility."""
+
+    VISUAL_ONLY = "visual_only"
+    MIXED = "mixed"
+    MANUAL_ONLY = "manual_only"
 
 
 class AnalysisRequest(BaseModel):
@@ -171,7 +187,7 @@ class ReferenceImageInput(BaseModel):
 
 
 class AnalysisJobInput(BaseModel):
-    """Input payload passed by the worker to Batch 2 multi-rule vision analysis."""
+    """Input payload passed by the worker to Batch 2 and Batch 3 vision analysis."""
 
     job_id: str = Field(min_length=1)
     audit_id: str = Field(min_length=1)
@@ -183,27 +199,91 @@ class AnalysisJobInput(BaseModel):
     rule_criterion: str = Field(min_length=1)
     required_view: str = Field(min_length=1)
     na_eligible: bool = False
+    job_purpose: JobPurpose = JobPurpose.INITIAL_REVIEW
+    verification_mode: VerificationMode = VerificationMode.VISUAL_ONLY
+    proof_id: str | None = Field(default=None, min_length=1)
+    approved_instruction: str | None = Field(default=None, min_length=1)
+    original_evidence_items: list[EvidenceInput] = Field(default_factory=list)
     evidence_items: list[EvidenceInput] = Field(default_factory=list)
     reference_image: ReferenceImageInput | None = None
     reference_image_required: bool = False
     prompt_version: str = Field(default="b2-v1.0", min_length=1)
     model_name: str | None = Field(default=None, min_length=1)
 
+    @field_validator("proof_id")
+    @classmethod
+    def validate_non_blank_proof_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "proof_id")
+        return None
+
+    @field_validator("approved_instruction")
+    @classmethod
+    def validate_non_blank_approved_instruction(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "approved_instruction")
+        return None
+
     @model_validator(mode="after")
-    def validate_unique_evidence_ids(self) -> "AnalysisJobInput":
-        """Reject duplicate evidence_id entries within a single rule job."""
-        seen: set[str] = set()
+    def validate_evidence_and_purpose_invariants(self) -> "AnalysisJobInput":
+        """Validate evidence ID uniqueness/disjointness and Batch 3 purpose invariants."""
+        current_ids: set[str] = set()
         for item in self.evidence_items:
-            if item.evidence_id in seen:
+            if item.evidence_id in current_ids:
                 raise ValueError(
                     f"Duplicate evidence_id in analysis job input: {item.evidence_id}"
                 )
-            seen.add(item.evidence_id)
+            current_ids.add(item.evidence_id)
+
+        original_ids: set[str] = set()
+        for item in self.original_evidence_items:
+            if item.evidence_id in original_ids:
+                raise ValueError(
+                    "Duplicate evidence_id in original_evidence_items: "
+                    f"{item.evidence_id}"
+                )
+            if item.evidence_id in current_ids:
+                raise ValueError(
+                    "original_evidence_items and evidence_items must not share "
+                    f"evidence_id: {item.evidence_id}"
+                )
+            original_ids.add(item.evidence_id)
+
+        if self.job_purpose == JobPurpose.CORRECTION_COMPARISON:
+            if self.proof_id is None:
+                raise ValueError(
+                    "proof_id is required when job_purpose is 'correction_comparison'"
+                )
+            if self.approved_instruction is None:
+                raise ValueError(
+                    "approved_instruction is required when job_purpose is "
+                    "'correction_comparison'"
+                )
+            if not self.original_evidence_items:
+                raise ValueError(
+                    "original_evidence_items must contain at least one item when "
+                    "job_purpose is 'correction_comparison'"
+                )
+        else:
+            if self.proof_id is not None:
+                raise ValueError(
+                    "proof_id is only allowed when job_purpose is 'correction_comparison'"
+                )
+            if self.approved_instruction is not None:
+                raise ValueError(
+                    "approved_instruction is only allowed when job_purpose is "
+                    "'correction_comparison'"
+                )
+            if self.original_evidence_items:
+                raise ValueError(
+                    "original_evidence_items is only allowed when job_purpose is "
+                    "'correction_comparison'"
+                )
         return self
 
 
 class ProposedFindingV2(BaseModel):
-    """Batch 2 multi-rule advisory finding returned for persistence and auditor review."""
+    """Batch 2 and Batch 3 multi-rule advisory finding returned for auditor review."""
 
     finding_id: str = Field(min_length=1)
     job_id: str = Field(min_length=1)
@@ -211,6 +291,8 @@ class ProposedFindingV2(BaseModel):
     rule_id: str = Field(min_length=1)
     submission_id: str = Field(min_length=1)
     submission_version: int = Field(ge=1)
+    job_purpose: JobPurpose | None = None
+    proof_id: str | None = Field(default=None, min_length=1)
     evidence_ids: list[str] = Field(default_factory=list)
     processing_status: ProcessingStatus
     proposed_outcome: ProposedOutcome | None = None
@@ -231,6 +313,13 @@ class ProposedFindingV2(BaseModel):
     @classmethod
     def validate_non_blank_evidence_ids(cls, value: list[str]) -> list[str]:
         return [_require_non_blank(item, "evidence_ids entry") for item in value]
+
+    @field_validator("proof_id")
+    @classmethod
+    def validate_non_blank_finding_proof_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "proof_id")
+        return None
 
     @field_serializer("completed_at")
     def serialize_completed_at(self, value: datetime | None) -> str | None:

@@ -15,6 +15,7 @@ from auditra.vision.contracts import (
     AnalysisRequest,
     BoundingRegion,
     EvidenceInput,
+    JobPurpose,
     MultiRuleVisionService,
     ProcessingStatus,
     ProposedFinding,
@@ -23,6 +24,7 @@ from auditra.vision.contracts import (
     QualityWarning,
     QualityWarningCode,
     ReferenceImageInput,
+    VerificationMode,
     VisionAnalyzer,
 )
 
@@ -514,6 +516,20 @@ def test_batch2_json_schemas_match_live_pydantic_models_and_error_taxonomy() -> 
         ("token-usage.schema.json", TokenUsage, "in-process-python-and-json-transport"),
     ]
 
+    extended_b3_properties: dict[str, set[str]] = {
+        "analysis-job-input.schema.json": {
+            "job_purpose",
+            "verification_mode",
+            "proof_id",
+            "approved_instruction",
+            "original_evidence_items",
+        },
+        "proposed-finding-v2.schema.json": {
+            "job_purpose",
+            "proof_id",
+        },
+    }
+
     for filename, model_cls, expected_boundary in model_expectations:
         schema_path = BATCH2_SCHEMAS_DIR / filename
         assert schema_path.is_file(), f"Missing Batch 2 schema: {schema_path}"
@@ -526,7 +542,31 @@ def test_batch2_json_schemas_match_live_pydantic_models_and_error_taxonomy() -> 
             for k, v in doc.items()
             if k not in {"$schema", "$id", "x-contract-version", "x-contract-boundary", "x-notes"}
         }
-        assert stripped == model_cls.model_json_schema(), f"Schema drift detected in {filename}"
+        live_schema = model_cls.model_json_schema()
+        if filename in extended_b3_properties or filename == "analysis-job-result.schema.json":
+            expected_extra = extended_b3_properties.get(filename, set())
+            b2_props = stripped.get("properties", {})
+            live_props = live_schema.get("properties", {})
+            for prop_name, prop_schema in b2_props.items():
+                assert live_props.get(prop_name) == prop_schema, (
+                    f"Backward-incompatible property drift in {filename}:{prop_name}"
+                )
+            assert set(live_props.keys()) - set(b2_props.keys()) == expected_extra
+            assert live_schema.get("required") == stripped.get("required")
+            b2_defs = stripped.get("$defs", {})
+            live_defs = live_schema.get("$defs", {})
+            for def_name, def_schema in b2_defs.items():
+                if def_name == "ProposedFindingV2":
+                    for f_prop, f_schema in def_schema["properties"].items():
+                        assert live_defs[def_name]["properties"].get(f_prop) == f_schema
+                    assert set(live_defs[def_name]["properties"].keys()) - set(
+                        def_schema["properties"].keys()
+                    ) == extended_b3_properties["proposed-finding-v2.schema.json"]
+                    assert live_defs[def_name].get("required") == def_schema.get("required")
+                else:
+                    assert live_defs.get(def_name) == def_schema
+        else:
+            assert stripped == live_schema, f"Schema drift detected in {filename}"
 
     enum_expectations = [
         ("processing-status.schema.json", ProcessingStatus),
@@ -612,3 +652,138 @@ def test_batch2_example_payloads_validate_against_models_and_error_taxonomy() ->
     assert avail is not None
     assert avail.total_token_count == (avail.input_token_count or 0) + (avail.output_token_count or 0)
     assert avail.cost_usd is None
+
+
+def test_batch3_job_purpose_and_verification_mode_contract_validation() -> None:
+    assert [member.value for member in JobPurpose] == [
+        "initial_review",
+        "retake_review",
+        "correction_comparison",
+    ]
+    assert [member.value for member in VerificationMode] == [
+        "visual_only",
+        "mixed",
+        "manual_only",
+    ]
+
+    sample_evidence = EvidenceInput(
+        evidence_id="ev_after_01",
+        image_bytes=b"\xff\xd8\xff\xe0",
+        media_type="image/jpeg",
+    )
+    sample_original = EvidenceInput(
+        evidence_id="ev_before_01",
+        image_bytes=b"\xff\xd8\xff\xe0",
+        media_type="image/jpeg",
+    )
+
+    default_job = AnalysisJobInput(
+        job_id="job_b3_default",
+        audit_id="aud_b3",
+        submission_id="sub_b3",
+        submission_version=1,
+        rule_id="rule_counter_unobstructed",
+        rule_version="1.0",
+        rule_category="store_operations",
+        rule_criterion="Keep counter unobstructed.",
+        required_view="Full counter view.",
+        evidence_items=[sample_evidence],
+    )
+    assert default_job.job_purpose == JobPurpose.INITIAL_REVIEW
+    assert default_job.verification_mode == VerificationMode.VISUAL_ONLY
+    assert default_job.proof_id is None
+    assert default_job.approved_instruction is None
+    assert default_job.original_evidence_items == []
+
+    # Correction comparison validates cleanly when required fields are supplied.
+    correction_job = AnalysisJobInput(
+        job_id="job_b3_corr",
+        audit_id="aud_b3",
+        submission_id="sub_b3",
+        submission_version=2,
+        rule_id="rule_counter_unobstructed",
+        rule_version="1.0",
+        rule_category="store_operations",
+        rule_criterion="Keep counter unobstructed.",
+        required_view="Full counter view.",
+        job_purpose=JobPurpose.CORRECTION_COMPARISON,
+        verification_mode=VerificationMode.VISUAL_ONLY,
+        proof_id="proof_01",
+        approved_instruction="Remove cartons from the customer counter.",
+        original_evidence_items=[sample_original],
+        evidence_items=[sample_evidence],
+    )
+    assert correction_job.job_purpose == JobPurpose.CORRECTION_COMPARISON
+    assert correction_job.proof_id == "proof_01"
+
+    # Missing proof_id / approved_instruction / original_evidence_items rejected for correction_comparison.
+    with pytest.raises(ValidationError):
+        AnalysisJobInput(
+            job_id="job_b3_missing_proof",
+            audit_id="aud_b3",
+            submission_id="sub_b3",
+            submission_version=2,
+            rule_id="rule_counter_unobstructed",
+            rule_version="1.0",
+            rule_category="store_operations",
+            rule_criterion="Keep counter unobstructed.",
+            required_view="Full counter view.",
+            job_purpose=JobPurpose.CORRECTION_COMPARISON,
+            approved_instruction="Remove cartons.",
+            original_evidence_items=[sample_original],
+            evidence_items=[sample_evidence],
+        )
+
+    # Disallow correction-only fields on initial_review / retake_review.
+    with pytest.raises(ValidationError):
+        AnalysisJobInput(
+            job_id="job_b3_unexpected_proof",
+            audit_id="aud_b3",
+            submission_id="sub_b3",
+            submission_version=1,
+            rule_id="rule_counter_unobstructed",
+            rule_version="1.0",
+            rule_category="store_operations",
+            rule_criterion="Keep counter unobstructed.",
+            required_view="Full counter view.",
+            job_purpose=JobPurpose.RETAKE_REVIEW,
+            proof_id="proof_unexpected",
+            evidence_items=[sample_evidence],
+        )
+
+    # Disallow overlapping IDs between original_evidence_items and evidence_items.
+    with pytest.raises(ValidationError):
+        AnalysisJobInput(
+            job_id="job_b3_overlap",
+            audit_id="aud_b3",
+            submission_id="sub_b3",
+            submission_version=2,
+            rule_id="rule_counter_unobstructed",
+            rule_version="1.0",
+            rule_category="store_operations",
+            rule_criterion="Keep counter unobstructed.",
+            required_view="Full counter view.",
+            job_purpose=JobPurpose.CORRECTION_COMPARISON,
+            proof_id="proof_01",
+            approved_instruction="Remove cartons.",
+            original_evidence_items=[sample_evidence],
+            evidence_items=[sample_evidence],
+        )
+
+    # Reject empty/whitespace proof_id on ProposedFindingV2.
+    with pytest.raises(ValidationError):
+        ProposedFindingV2(
+            finding_id="fnd_b3_bad_proof",
+            job_id="job_b3",
+            audit_id="aud_b3",
+            rule_id="rule_counter_unobstructed",
+            submission_id="sub_b3",
+            submission_version=2,
+            job_purpose=JobPurpose.CORRECTION_COMPARISON,
+            proof_id="   ",
+            evidence_ids=["ev_after_01"],
+            processing_status=ProcessingStatus.COMPLETED,
+            proposed_outcome=ProposedOutcome.PASS,
+            observation="Counter cleared.",
+            completed_at=datetime.now(timezone.utc),
+        )

@@ -6,6 +6,8 @@
     "rule_id": "rule_demo_display_org",
     "submission_id": "sub_demo_b3_01",
     "submission_version": 1,
+    "job_purpose": "initial_review",
+    "proof_id": null,
     "evidence_ids": [
       "ev_b3_02_bay"
     ],

@@ -10,6 +10,7 @@ from auditra.vision.contracts import (
     AnalysisRequest,
     BoundingRegion,
     EvidenceInput,
+    JobPurpose,
     MultiRuleVisionService,
     ProcessingStatus,
     ProposedFinding,
@@ -19,6 +20,7 @@ from auditra.vision.contracts import (
     QualityWarningCode,
     ReferenceImageInput,
     TokenUsage,
+    VerificationMode,
     VisionAnalyzer,
 )
 
@@ -29,6 +31,7 @@ __all__ = [
     "AnalysisRequest",
     "BoundingRegion",
     "EvidenceInput",
+    "JobPurpose",
     "MultiRuleVisionService",
     "ProcessingStatus",
     "ProposedFinding",
@@ -38,5 +41,6 @@ __all__ = [
     "QualityWarningCode",
     "ReferenceImageInput",
     "TokenUsage",
+    "VerificationMode",
     "VisionAnalyzer",
 ]

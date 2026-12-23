@@ -704,6 +704,400 @@
         "error_code": "quota_exhausted",
         "retryable": false
       }
+    },
+    {
+      "scenario_id": "b3_case_11a_manual_only_bypass",
+      "group": "store_operations_and_hygiene",
+      "description": "Manual-only verification skips Gemini completely and returns needs_review with model_name=None.",
+      "request": {
+        "job_id": "job_b3_11a",
+        "audit_id": "aud_demo_b3_01",
+        "submission_id": "sub_demo_b3_01",
+        "submission_version": 1,
+        "rule_id": "rule_demo_ops_manual",
+        "rule_version": "1.0.0",
+        "rule_category": "store_operations_and_hygiene",
+        "rule_criterion": "Verify manual ledger sign-off that cannot be checked purely from a counter photo.",
+        "required_view": "Front counter view.",
+        "na_eligible": false,
+        "job_purpose": "initial_review",
+        "verification_mode": "manual_only",
+        "proof_id": null,
+        "approved_instruction": null,
+        "original_evidence_items": [],
+        "prompt_version": "b3-v1.0",
+        "evidence_items": [
+          {
+            "evidence_id": "ev_b3_11a_manual",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "reference_image": null,
+        "reference_image_required": false
+      },
+      "mock_provider": {
+        "type": "none_expected"
+      },
+      "expected": {
+        "provider_calls": 0,
+        "processing_status": "completed",
+        "proposed_outcome": "needs_review",
+        "bounding_region_count": 0,
+        "quality_warning_codes": [],
+        "error_code": null,
+        "retryable": false,
+        "model_name": null,
+        "observation_contains": "manual auditor verification"
+      }
+    },
+    {
+      "scenario_id": "b3_case_11b_correction_resolved_pass",
+      "group": "product_and_merchandising_display",
+      "description": "Correction comparison compares BEFORE vs AFTER and resolves to pass while preserving proof_id and AFTER-only evidence_ids.",
+      "request": {
+        "job_id": "job_b3_11b",
+        "audit_id": "aud_demo_b3_01",
+        "submission_id": "sub_demo_b3_02",
+        "submission_version": 2,
+        "rule_id": "rule_demo_display_org",
+        "rule_version": "1.0.0",
+        "rule_category": "product_and_merchandising_display",
+        "rule_criterion": "Showroom product display stand must keep demo units upright and aisle clear of cartons.",
+        "required_view": "Wide front view of the full product display bay and surrounding floor.",
+        "na_eligible": false,
+        "job_purpose": "correction_comparison",
+        "verification_mode": "visual_only",
+        "proof_id": "proof_b3_11b",
+        "approved_instruction": "Remove shipping cartons from the product display bay aisle.",
+        "original_evidence_items": [
+          {
+            "evidence_id": "ev_b3_11b_before",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "prompt_version": "b3-v1.0",
+        "evidence_items": [
+          {
+            "evidence_id": "ev_b3_11b_after",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "reference_image": null,
+        "reference_image_required": false
+      },
+      "mock_provider": {
+        "type": "completed_json",
+        "payload": {
+          "proposed_outcome": "pass",
+          "target_visibility": "visible_compliant",
+          "observation": "Shipping cartons shown in original evidence have been removed in corrective proof; display bay aisle is clear.",
+          "evidence_ids": ["ev_b3_11b_after"],
+          "bounding_regions": []
+        }
+      },
+      "expected": {
+        "provider_calls": 1,
+        "processing_status": "completed",
+        "proposed_outcome": "pass",
+        "bounding_region_count": 0,
+        "quality_warning_codes": [],
+        "error_code": null,
+        "retryable": false
+      }
+    },
+    {
+      "scenario_id": "b3_case_11c_correction_still_failing_box",
+      "group": "exterior_access_and_signage",
+      "description": "Correction comparison still shows obstruction in AFTER proof and returns localized box tied only to AFTER evidence_id.",
+      "request": {
+        "job_id": "job_b3_11c",
+        "audit_id": "aud_demo_b3_01",
+        "submission_id": "sub_demo_b3_02",
+        "submission_version": 2,
+        "rule_id": "rule_demo_ext_signage",
+        "rule_version": "1.0.0",
+        "rule_category": "exterior_access_and_signage",
+        "rule_criterion": "Primary exterior entrance signage and customer entry path are visibly unobstructed.",
+        "required_view": "Full daytime frontage view showing entrance doors and exterior sign zone.",
+        "na_eligible": false,
+        "job_purpose": "correction_comparison",
+        "verification_mode": "visual_only",
+        "proof_id": "proof_b3_11c",
+        "approved_instruction": "Relocate standee blocking the main entrance walkway.",
+        "original_evidence_items": [
+          {
+            "evidence_id": "ev_b3_11c_before",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "prompt_version": "b3-v1.0",
+        "evidence_items": [
+          {
+            "evidence_id": "ev_b3_11c_after",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "reference_image": null,
+        "reference_image_required": false
+      },
+      "mock_provider": {
+        "type": "completed_json",
+        "payload": {
+          "proposed_outcome": "fail",
+          "target_visibility": "visible_violation",
+          "observation": "Freestanding standee still obstructs the left side of the customer entrance walkway in corrective proof.",
+          "evidence_ids": ["ev_b3_11c_after"],
+          "bounding_regions": [
+            {
+              "evidence_id": "ev_b3_11c_after",
+              "label": "Walkway standee obstruction",
+              "x_min": 0.1,
+              "y_min": 0.35,
+              "x_max": 0.42,
+              "y_max": 0.9,
+              "object_present": true,
+              "visibility": "visible"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "provider_calls": 1,
+        "processing_status": "completed",
+        "proposed_outcome": "fail",
+        "bounding_region_count": 1,
+        "bounding_region_labels": ["Walkway standee obstruction"],
+        "quality_warning_codes": [],
+        "error_code": null,
+        "retryable": false
+      }
+    },
+    {
+      "scenario_id": "b3_case_11d_correction_insufficient_evidence",
+      "group": "promotional_materials",
+      "description": "Inconclusive cropped AFTER proof produces insufficient_evidence with retake guidance and zero fabricated regions.",
+      "request": {
+        "job_id": "job_b3_11d",
+        "audit_id": "aud_demo_b3_01",
+        "submission_id": "sub_demo_b3_02",
+        "submission_version": 2,
+        "rule_id": "rule_demo_promo_mat",
+        "rule_version": "1.0.0",
+        "rule_category": "promotional_materials",
+        "rule_criterion": "Replace torn ceiling banner with current promotional banner in reception zone.",
+        "required_view": "Full ceiling-to-floor view showing banner placement above reception counter.",
+        "na_eligible": false,
+        "job_purpose": "correction_comparison",
+        "verification_mode": "visual_only",
+        "proof_id": "proof_b3_11d",
+        "approved_instruction": "Replace torn seasonal banner above reception counter.",
+        "original_evidence_items": [
+          {
+            "evidence_id": "ev_b3_11d_before",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "prompt_version": "b3-v1.0",
+        "evidence_items": [
+          {
+            "evidence_id": "ev_b3_11d_after",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "reference_image": null,
+        "reference_image_required": false
+      },
+      "mock_provider": {
+        "type": "completed_json",
+        "payload": {
+          "proposed_outcome": "insufficient_evidence",
+          "target_visibility": "insufficient_evidence",
+          "observation": "Corrective proof is cropped below the ceiling banner mount; retake a wider view including the upper reception wall.",
+          "evidence_ids": ["ev_b3_11d_after"],
+          "bounding_regions": [
+            {
+              "evidence_id": "ev_b3_11d_after",
+              "label": "Absent ceiling banner",
+              "x_min": 0.1,
+              "y_min": 0.1,
+              "x_max": 0.5,
+              "y_max": 0.4,
+              "object_present": false,
+              "visibility": "cropped"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "provider_calls": 1,
+        "processing_status": "completed",
+        "proposed_outcome": "insufficient_evidence",
+        "bounding_region_count": 0,
+        "quality_warning_codes": [],
+        "error_code": null,
+        "retryable": false,
+        "observation_contains": "retake"
+      }
+    },
+    {
+      "scenario_id": "b3_case_11e_correction_missing_after_proof",
+      "group": "store_operations_and_hygiene",
+      "description": "Correction comparison without AFTER proof short-circuits to insufficient_evidence with zero Gemini calls.",
+      "request": {
+        "job_id": "job_b3_11e",
+        "audit_id": "aud_demo_b3_01",
+        "submission_id": "sub_demo_b3_02",
+        "submission_version": 2,
+        "rule_id": "rule_demo_ops_clean",
+        "rule_version": "1.0.0",
+        "rule_category": "store_operations_and_hygiene",
+        "rule_criterion": "Customer bay floor and surfaces must be clear of debris.",
+        "required_view": "Wide floor-to-counter view.",
+        "na_eligible": false,
+        "job_purpose": "correction_comparison",
+        "verification_mode": "visual_only",
+        "proof_id": "proof_b3_11e",
+        "approved_instruction": "Sweep debris and remove empty boxes from service lane.",
+        "original_evidence_items": [
+          {
+            "evidence_id": "ev_b3_11e_before",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "prompt_version": "b3-v1.0",
+        "evidence_items": [],
+        "reference_image": null,
+        "reference_image_required": false
+      },
+      "mock_provider": {
+        "type": "none_expected"
+      },
+      "expected": {
+        "provider_calls": 0,
+        "processing_status": "completed",
+        "proposed_outcome": "insufficient_evidence",
+        "bounding_region_count": 0,
+        "quality_warning_codes": [],
+        "error_code": null,
+        "retryable": false,
+        "model_name": null,
+        "observation_contains": "corrective proof"
+      }
+    },
+    {
+      "scenario_id": "b3_case_11f_correction_reference_only_rejected",
+      "group": "approved_reference_display_comparison",
+      "description": "Approved reference image never substitutes for missing AFTER corrective proof.",
+      "request": {
+        "job_id": "job_b3_11f",
+        "audit_id": "aud_demo_b3_01",
+        "submission_id": "sub_demo_b3_02",
+        "submission_version": 2,
+        "rule_id": "rule_demo_ref_compare",
+        "rule_version": "1.0.0",
+        "rule_category": "approved_reference_display_comparison",
+        "rule_criterion": "Dealer reception counter layout must match the approved reference image.",
+        "required_view": "Front horizontal view of reception counter.",
+        "na_eligible": false,
+        "job_purpose": "correction_comparison",
+        "verification_mode": "visual_only",
+        "proof_id": "proof_b3_11f",
+        "approved_instruction": "Realign literature rack to match approved reference planogram.",
+        "original_evidence_items": [
+          {
+            "evidence_id": "ev_b3_11f_before",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "prompt_version": "b3-v1.0",
+        "evidence_items": [],
+        "reference_image": {
+          "reference_image_id": "ref_b3_11f",
+          "media_type": "image/png",
+          "image_file": "images/reference_display.png"
+        },
+        "reference_image_required": true
+      },
+      "mock_provider": {
+        "type": "none_expected"
+      },
+      "expected": {
+        "provider_calls": 0,
+        "processing_status": "completed",
+        "proposed_outcome": "insufficient_evidence",
+        "bounding_region_count": 0,
+        "quality_warning_codes": [],
+        "error_code": null,
+        "retryable": false,
+        "model_name": null,
+        "observation_contains": "approved reference image cannot substitute"
+      }
+    },
+    {
+      "scenario_id": "b3_case_11g_correction_before_id_leak_rejected",
+      "group": "product_and_merchandising_display",
+      "description": "Emitting a BEFORE original_evidence_items ID inside finding.evidence_ids fails with invalid_evidence_ref.",
+      "request": {
+        "job_id": "job_b3_11g",
+        "audit_id": "aud_demo_b3_01",
+        "submission_id": "sub_demo_b3_02",
+        "submission_version": 2,
+        "rule_id": "rule_demo_display_org",
+        "rule_version": "1.0.0",
+        "rule_category": "product_and_merchandising_display",
+        "rule_criterion": "Showroom product display stand must keep demo units upright and aisle clear of cartons.",
+        "required_view": "Wide front view of the full product display bay and surrounding floor.",
+        "na_eligible": false,
+        "job_purpose": "correction_comparison",
+        "verification_mode": "visual_only",
+        "proof_id": "proof_b3_11g",
+        "approved_instruction": "Remove cartons from display bay.",
+        "original_evidence_items": [
+          {
+            "evidence_id": "ev_b3_11g_before",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "prompt_version": "b3-v1.0",
+        "evidence_items": [
+          {
+            "evidence_id": "ev_b3_11g_after",
+            "media_type": "image/jpeg",
+            "image_file": "images/clear_sharp.jpg"
+          }
+        ],
+        "reference_image": null,
+        "reference_image_required": false
+      },
+      "mock_provider": {
+        "type": "completed_json",
+        "payload": {
+          "proposed_outcome": "pass",
+          "target_visibility": "visible_compliant",
+          "observation": "Incorrectly cited BEFORE id.",
+          "evidence_ids": ["ev_b3_11g_before"],
+          "bounding_regions": []
+        }
+      },
+      "expected": {
+        "provider_calls": 1,
+        "processing_status": "failed",
+        "proposed_outcome": null,
+        "bounding_region_count": 0,
+        "quality_warning_codes": [],
+        "error_code": "invalid_evidence_ref",
+        "retryable": false
+      }
     }
   ]
 }

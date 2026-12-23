@@ -1,0 +1,35 @@
+{
+  "_note": "Example correction_comparison AnalysisJobInput shape using canonical Batch 3 contracts. BEFORE context stays in original_evidence_items; AFTER proof goes in evidence_items.",
+  "job_id": "job_demo_b3_corr_01",
+  "audit_id": "aud_demo_b3_01",
+  "submission_id": "sub_demo_b3_02",
+  "submission_version": 2,
+  "rule_id": "rule_demo_display_org",
+  "rule_version": "1.0.0",
+  "rule_category": "product_and_merchandising_display",
+  "rule_criterion": "Showroom product display stand must keep demo units upright and aisle clear of cartons.",
+  "required_view": "Wide front view of the full product display bay and surrounding floor.",
+  "na_eligible": false,
+  "job_purpose": "correction_comparison",
+  "verification_mode": "visual_only",
+  "proof_id": "proof_demo_b3_01",
+  "approved_instruction": "Remove all shipping cartons from the front of the product display bay.",
+  "original_evidence_items": [
+    {
+      "evidence_id": "ev_demo_b3_before_01",
+      "media_type": "image/jpeg",
+      "image_bytes_source": "images/clear_sharp.jpg"
+    }
+  ],
+  "evidence_items": [
+    {
+      "evidence_id": "ev_demo_b3_after_01",
+      "media_type": "image/jpeg",
+      "image_bytes_source": "images/clear_sharp.jpg"
+    }
+  ],
+  "reference_image": null,
+  "reference_image_required": false,
+  "prompt_version": "b3-v1.0",
+  "model_name": "gemini-4-hydrogen"
+}
