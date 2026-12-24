@@ -239,61 +239,16 @@ def _seed_demo_data(db_url: str, storage_dir: Path, assets_dir: Path) -> dict[st
                 s.add(ChecklistRule(checklist_id="chk_6rule_live", version="1.0.0", rule_id=rid, title=f"Rule {rid}", category="store_operations", criterion=f"Verify {rid}", required_view=f"Full view of {rid}", weight=w, severity=sev, answer_type_status="confirmed", display_order=idx))
             s.flush()
 
-            # Pre-submitted 6-rule audit for Journey B (NOT pre-approved — auditor completes mandatory task_specs & approves through browser UI!).
-            aid_a = "aud_live_6rule"
-            s.add(Audit(audit_id=aid_a, company_id="comp_demo", outlet_id="out_live_a", checklist_id="chk_6rule_live", checklist_version="1.0.0", assigned_auditor_user_id="usr_aud_live", assigned_auditor_display_name="Demo Auditor", status="correction_open", lifecycle_version="v3", revision=8, due_at=now + timedelta(days=5), submitted_at=now - timedelta(hours=2), reviewed_at=now - timedelta(hours=1)))
-            # Outlet B baseline 95.0 (must rank #1 above Outlet A even after A improves to 100.0)
-            aid_b = "aud_live_outlet_b"
-            s.add(Audit(audit_id=aid_b, company_id="comp_demo", outlet_id="out_live_b", checklist_id="chk_6rule_live", checklist_version="1.0.0", assigned_auditor_user_id="usr_aud_live", assigned_auditor_display_name="Demo Auditor", status="correction_open", lifecycle_version="v3", revision=8, due_at=now + timedelta(days=5), submitted_at=now - timedelta(hours=2), reviewed_at=now - timedelta(hours=1)))
-            # Fresh overdue audit for worker overdue notification sweep verification
+            # Only seed a single overdue assigned audit so standalone worker --once proves automatic overdue sweeps.
+            # Journey A (54-Q import/resolve/ref-clear/publish/clone/assign/dealer multi-batch 20->21)
+            # and Journey B (6-rule [20,20,15,15,15,15] assign/capture/submit/412/dealer-only task_specs/approve 65->85->85->100)
+            # are created 100% through real browser actions — ZERO pre-seeded baselines, items, or tasks!
             aid_overdue = "aud_live_overdue"
             s.add(Audit(audit_id=aid_overdue, company_id="comp_demo", outlet_id="out_live_c", checklist_id="chk_6rule_live", checklist_version="1.0.0", assigned_auditor_user_id="usr_aud_live", assigned_auditor_display_name="Demo Auditor", status="assigned", lifecycle_version="v3", revision=1, due_at=now - timedelta(hours=2)))
             s.flush()
-
-            for aid in (aid_a, aid_b, aid_overdue):
-                for idx, (rid, w, sev) in enumerate(weights, start=1):
-                    s.add(AuditRule(audit_id=aid, rule_id=rid, checklist_id="chk_6rule_live", checklist_version="1.0.0", title_snapshot=f"Rule {rid}", category_snapshot="store_operations", criterion_snapshot=f"Verify {rid}", required_view_snapshot=f"Full view of {rid}", weight_snapshot=w, severity_snapshot=sev, display_order_snapshot=idx))
+            for idx, (rid, w, sev) in enumerate(weights, start=1):
+                s.add(AuditRule(audit_id=aid_overdue, rule_id=rid, checklist_id="chk_6rule_live", checklist_version="1.0.0", title_snapshot=f"Rule {rid}", category_snapshot="store_operations", criterion_snapshot=f"Verify {rid}", required_view_snapshot=f"Full view of {rid}", weight_snapshot=w, severity_snapshot=sev, display_order_snapshot=idx))
             s.flush()
-
-            orig_bytes = _make_img("JPEG", (96, 72), (180, 50, 50))
-            s.add(PrivacyConsent(consent_id="cns_live_a", audit_id=aid_a, company_id="comp_demo", granted_by="usr_dlr_live", external_processing_consented=True, retention_policy_acknowledged=True))
-            s.flush()
-            for idx, rid in enumerate(("r_w20_a", "r_w15_a"), start=1):
-                key = f"ev_orig_live_{idx}.jpg"
-                storage.put_bytes(key, orig_bytes, content_type="image/jpeg")
-                ev = Evidence(evidence_id=f"ev_orig_live_{idx}", audit_id=aid_a, rule_id=rid, uploaded_by="usr_dlr_live", upload_sequence=1, storage_key=key, media_type="image/jpeg", byte_size=len(orig_bytes), sha256_hex=hashlib.sha256(orig_bytes).hexdigest(), evidence_purpose="submission")
-                s.add(ev)
-                s.flush()
-                ar = s.get(AuditRule, (aid_a, rid))
-                assert ar is not None
-                ar.latest_evidence_id = ev.evidence_id
-                ar.last_upload_sequence = 1
-                process_evidence_privacy_derivation(
-                    s,
-                    evidence=ev,
-                    raw_bytes=orig_bytes,
-                    storage=storage,
-                    explicit_clearance=True,
-                    cleared_by_user_id="usr_aud_live",
-                    reviewer_role="AUDITOR",
-                    clearance_decision="clear_no_mask",
-                    clearance_note="Synthetic non-sensitive test fixture.",
-                )
-
-            s.add(AuditBaseline(baseline_id="bsl_live_a", audit_id=aid_a, company_id="comp_demo", outlet_id="out_live_a", approved_by="usr_aud_live", approved_at=now - timedelta(hours=1), audit_revision=8, total_scorable_weight_t=100, passed_weight_p=65, failed_weight_f=35, exempt_weight=0, coverage_numerator=10000, original_score_num=6500, original_score_den=100, original_score_display="65.0", original_grade="Needs improvement", unresolved_critical_count=1))
-            s.add(AuditBaseline(baseline_id="bsl_live_b", audit_id=aid_b, company_id="comp_demo", outlet_id="out_live_b", approved_by="usr_aud_live", approved_at=now - timedelta(hours=1), audit_revision=8, total_scorable_weight_t=100, passed_weight_p=95, failed_weight_f=5, exempt_weight=0, coverage_numerator=10000, original_score_num=9500, original_score_den=100, original_score_display="95.0", original_grade="Excellent", unresolved_critical_count=0))
-            s.flush()
-
-            for rid, w, sev in weights:
-                out_a = "fail" if rid in {"r_w20_a", "r_w15_a"} else "pass"
-                s.add(AuditBaselineItem(item_id=f"bli_a_{rid}", baseline_id="bsl_live_a", audit_id=aid_a, rule_id=rid, weight_snapshot=w, severity_snapshot=sev, final_outcome=out_a))
-                s.add(AuditBaselineItem(item_id=f"bli_b_{rid}", baseline_id="bsl_live_b", audit_id=aid_b, rule_id=rid, weight_snapshot=w, severity_snapshot=sev, final_outcome="pass"))
-            s.flush()
-
-            s.add_all([
-                CorrectiveTask(task_id="tsk_live_w20", audit_id=aid_a, baseline_id="bsl_live_a", company_id="comp_demo", outlet_id="out_live_a", rule_id="r_w20_a", owner_user_id="usr_dlr_live", issued_by="usr_aud_live", revision=1, status="open", weight_snapshot=20, severity="critical", instruction="Replace primary fascia signage with illuminated compliant panel.", proof_requirement="Wide daylight exterior view.", due_at=now + timedelta(days=5), verified_credit_granted=False),
-                CorrectiveTask(task_id="tsk_live_w15", audit_id=aid_a, baseline_id="bsl_live_a", company_id="comp_demo", outlet_id="out_live_a", rule_id="r_w15_a", owner_user_id="usr_dlr_live", issued_by="usr_aud_live", revision=1, status="open", weight_snapshot=15, severity="major", instruction="Reprint and mount readable specification labels.", proof_requirement="Close-up glare-free photo.", due_at=now + timedelta(days=5), verified_credit_granted=False),
-            ])
     finally:
         eng.dispose()
 
@@ -308,7 +263,11 @@ def _seed_demo_data(db_url: str, storage_dir: Path, assets_dir: Path) -> dict[st
         "auditor_password": auditor_pw,
         "dealer_email": dealer_email,
         "dealer_password": dealer_pw,
-        "audit_6rule_id": "aud_live_6rule",
+        "dealer_b_email": "dealerb.live@demo.auditra.local",
+        "dealer_b_password": dealer_pw,
+        "dealer_c_email": "dealerc.live@demo.auditra.local",
+        "dealer_c_password": dealer_pw,
+        "checklist_6rule_id": "chk_6rule_live",
         "audit_overdue_id": "aud_live_overdue",
         "outlet_a_id": "out_live_a",
         "outlet_b_id": "out_live_b",

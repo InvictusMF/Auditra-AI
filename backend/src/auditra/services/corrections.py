@@ -101,6 +101,40 @@ def compute_current_audit_score(session: Session, audit_id: str) -> RationalScor
     return compute_rational_score(tuples) if tuples else compute_rational_score([])
 
 
+def resolve_eligible_task_dealer(
+    session: Session,
+    *,
+    audit: Audit,
+    fresh: bool = False,
+):
+    """Return the ONLY eligible corrective task owner for an audit's outlet.
+
+    Enforces: active DEALER currently assigned to `audit.outlet` within `audit.company_id`,
+    distinct from `audit.assigned_auditor_user_id`. Never returns AUDITOR, ADMIN, inactive
+    accounts, prior assignees, or cross-company users.
+    """
+    from auditra.models import Account, Outlet
+
+    outlet_stmt = select(Outlet).where(Outlet.outlet_id == audit.outlet_id)
+    if fresh:
+        outlet_stmt = outlet_stmt.execution_options(populate_existing=True)
+    outlet = session.execute(outlet_stmt).scalar_one_or_none()
+    if outlet is None or outlet.company_id != audit.company_id:
+        return None
+    dealer_id = outlet.assigned_dealer_user_id
+    if not dealer_id or dealer_id == audit.assigned_auditor_user_id:
+        return None
+    acct_stmt = select(Account).where(Account.user_id == dealer_id)
+    if fresh:
+        acct_stmt = acct_stmt.execution_options(populate_existing=True)
+    acct = session.execute(acct_stmt).scalar_one_or_none()
+    if acct is None or acct.status != "active" or acct.role != "DEALER":
+        return None
+    if acct.company_id is not None and acct.company_id != audit.company_id:
+        return None
+    return acct
+
+
 def build_approval_preview(session: Session, *, audit: Audit) -> ApprovalPreviewDto:
     """Compute non-mutating baseline score & task preview prior to approval."""
     decs = _load_current_decisions(session, audit.audit_id)
@@ -202,31 +236,22 @@ def build_approval_preview(session: Session, *, audit: Audit) -> ApprovalPreview
         if not blocking and score.is_unscorable:
             blocking.append("Total scorable weight T=0 (all rules N/A); audit must be superseded.")
 
-    eligible_owners: list[TaskOwnerOptionDto] = []
-    from auditra.models import Account
-
-    owner_ids: list[str] = []
-    if audit.outlet.assigned_dealer_user_id:
-        owner_ids.append(audit.outlet.assigned_dealer_user_id)
-    if audit.assigned_auditor_user_id and audit.assigned_auditor_user_id not in owner_ids:
-        owner_ids.append(audit.assigned_auditor_user_id)
-    if owner_ids:
-        for acct in (
-            session.execute(
-                select(Account).where(Account.user_id.in_(owner_ids), Account.status == "active")
+    eligible_dealer = resolve_eligible_task_dealer(session, audit=audit, fresh=True)
+    eligible_owners: list[TaskOwnerOptionDto] = (
+        [
+            TaskOwnerOptionDto(
+                user_id=eligible_dealer.user_id,
+                full_name=eligible_dealer.full_name,
+                role="DEALER",
             )
-            .scalars()
-            .all()
-        ):
-            if acct.role == "DEALER" and acct.user_id == audit.outlet.assigned_dealer_user_id:
-                eligible_owners.append(
-                    TaskOwnerOptionDto(user_id=acct.user_id, full_name=acct.full_name, role="DEALER")
-                )
-            elif acct.role == "AUDITOR" and acct.user_id == audit.assigned_auditor_user_id:
-                eligible_owners.append(
-                    TaskOwnerOptionDto(user_id=acct.user_id, full_name=acct.full_name, role="AUDITOR")
-                )
-    eligible_owners.sort(key=lambda o: (0 if o.role == "DEALER" else 1, o.full_name, o.user_id))
+        ]
+        if eligible_dealer is not None
+        else []
+    )
+    if failed_count > 0 and eligible_dealer is None:
+        blocking.append(
+            "No active DEALER is currently assigned to this outlet. Assign or activate an outlet dealer before approving failed rules."
+        )
 
     return ApprovalPreviewDto(
         audit_id=audit.audit_id,
@@ -350,6 +375,13 @@ def execute_v3_baseline_approval(
         ar.rule_id for ar in ordered_rules if str(decs[ar.rule_id].final_outcome) == "fail"
     }
     specs_by_rule: dict[str, Any] = {}
+    eligible_dealer = resolve_eligible_task_dealer(session, audit=audit, fresh=True)
+    if failed_rule_ids and eligible_dealer is None:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            "No active DEALER is currently assigned to this outlet. Assign or activate an outlet dealer before approving failed rules.",
+        )
     if failed_rule_ids and task_specs is None:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -357,23 +389,19 @@ def execute_v3_baseline_approval(
             f"Explicit task_specs are required for every confirmed failed rule ({', '.join(sorted(failed_rule_ids))}).",
         )
     if task_specs is not None:
-        from auditra.models import Account
-
         for sp in task_specs:
             rid = sp.rule_id.strip()
             if rid in specs_by_rule:
                 raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Duplicate task_spec for rule '{rid}'.")
             if rid not in failed_rule_ids:
                 raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Unexpected task_spec for non-failing rule '{rid}'.")
-            owner_row = session.get(Account, sp.owner_user_id.strip())
-            if owner_row is None or owner_row.status != "active":
-                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Task owner '{sp.owner_user_id}' must be an active account.")
-            allowed_owner = (
-                (owner_row.role == "DEALER" and owner_row.user_id == audit.outlet.assigned_dealer_user_id)
-                or (owner_row.role == "AUDITOR" and owner_row.user_id == audit.assigned_auditor_user_id)
-            )
-            if not allowed_owner:
-                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", "Task owner must be the active assigned dealer of this outlet or assigned auditor.")
+            requested_owner = sp.owner_user_id.strip()
+            if eligible_dealer is None or requested_owner != eligible_dealer.user_id:
+                raise ApiError(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "VALIDATION_ERROR",
+                    "Task owner must be the active DEALER currently assigned to this outlet within the same company.",
+                )
             instr = sp.instruction.strip()
             preq = sp.proof_requirement.strip()
             if len(instr) < 3 or len(preq) < 3:
@@ -785,6 +813,16 @@ def build_task_dto(session: Session, task: CorrectiveTask) -> CorrectiveTaskDto:
         .scalars()
         .all()
     )
+    audit_row = session.get(Audit, task.audit_id)
+    eligible_dealer = (
+        resolve_eligible_task_dealer(session, audit=audit_row, fresh=True)
+        if audit_row is not None
+        else None
+    )
+    owner_eligible = (
+        task.status == "resolved"
+        or (eligible_dealer is not None and task.owner_user_id == eligible_dealer.user_id)
+    )
     return CorrectiveTaskDto(
         task_id=task.task_id,
         audit_id=task.audit_id,
@@ -804,6 +842,9 @@ def build_task_dto(session: Session, task: CorrectiveTask) -> CorrectiveTaskDto:
         resolved_by=task.resolved_by,
         resolved_at=task.resolved_at,
         created_at=task.created_at,
+        owner_eligible=owner_eligible,
+        eligible_dealer_user_id=eligible_dealer.user_id if eligible_dealer else None,
+        eligible_dealer_name=eligible_dealer.full_name if eligible_dealer else None,
         proof_attempts=[
             ProofAttemptDto(
                 proof_id=a.proof_id,

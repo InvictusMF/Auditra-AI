@@ -191,9 +191,9 @@ def test_mandatory_task_specs_eligible_owners_and_idempotency(seeded_pg: Setting
     prev = prev_resp.json()
     rev = prev["revision"]
     owner_ids = {o["user_id"] for o in prev["eligible_owners"]}
-    assert "usr_dealer_s17" in owner_ids
-    assert "usr_aud_c" in owner_ids
-    assert "usr_aud_other" not in owner_ids  # strictly scoped!
+    # Strictly DEALER-only: assigned auditor, admin, and unrelated auditors must NOT be offered!
+    assert owner_ids == {"usr_dealer_s17"}
+    assert prev["eligible_owners"][0]["role"] == "DEALER"
 
     # 1. Omitting task_specs on v3 with confirmed failures MUST return 422!
     no_specs = aud.post(
@@ -220,22 +220,24 @@ def test_mandatory_task_specs_eligible_owners_and_idempotency(seeded_pg: Setting
     )
     assert naive_res.status_code == 422
 
-    # 3. Unrelated/cross-outlet owner rejected (422)
-    bad_owner = aud.post(
-        f"/api/v1/audits/{aid}/complete-review",
-        json={
-            "task_specs": [{
-                "rule_id": fail_rid,
-                "owner_user_id": "usr_aud_other",
-                "instruction": "Replace signage panel",
-                "proof_requirement": "Wide exterior daylight photo",
-                "severity": "major",
-                "due_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
-            }]
-        },
-        headers={**csrf_headers(aud_csrf), "If-Match": f'"{rev}"', "Idempotency-Key": "apr-badowner"},
-    )
-    assert bad_owner.status_code == 422
+    # 3. Forged owners rejected (422): assigned AUDITOR, ADMIN, unrelated AUDITOR, nonexistent ID
+    future_iso = (datetime.now(timezone.utc) + timedelta(days=5)).isoformat()
+    for idx_bad, bad_owner_id in enumerate(("usr_aud_c", "usr_adm_c", "usr_aud_other", "usr_does_not_exist")):
+        bad_owner = aud.post(
+            f"/api/v1/audits/{aid}/complete-review",
+            json={
+                "task_specs": [{
+                    "rule_id": fail_rid,
+                    "owner_user_id": bad_owner_id,
+                    "instruction": "Replace signage panel",
+                    "proof_requirement": "Wide exterior daylight photo",
+                    "severity": "major",
+                    "due_at": future_iso,
+                }]
+            },
+            headers={**csrf_headers(aud_csrf), "If-Match": f'"{rev}"', "Idempotency-Key": f"apr-badowner-{idx_bad}"},
+        )
+        assert bad_owner.status_code == 422, f"Expected 422 for {bad_owner_id}, got {bad_owner.status_code}: {bad_owner.text}"
 
     # 4. Valid explicit task_specs succeeds atomically!
     future_due = (datetime.now(timezone.utc) + timedelta(days=5)).replace(microsecond=0).isoformat()
@@ -554,3 +556,225 @@ def test_demo_db_harness_refuses_collisions_and_non_local(seeded_pg: Settings) -
             create_owned_demo_db(owned_url, owned_name)
     finally:
         drop_owned_demo_db(owned_url, owned_name, created_by_this_run=created)
+
+
+def test_task_owner_recovery_no_dealer_blocker_and_all_pass_allowed(seeded_pg: Settings) -> None:
+    """Verify:
+    - All-pass approval succeeds even when an outlet has NO assigned active dealer.
+    - Failed-rule preview & approval BLOCK when no active outlet dealer exists.
+    - Reassigning an outlet dealer revokes the old dealer immediately on task mutations.
+    - ADMIN audited POST /tasks/{id}/reassign-owner transfers cleanly with idempotency,
+      blocks non-DEALER targets (422), blocks DEALER/AUDITOR callers (403), and lets the new
+      active dealer complete proof submission while auditor decides (never submits proof).
+    """
+    app, aid, (adm, adm_csrf), (aud, aud_csrf), _other, (dlr, dlr_csrf) = _setup_v3_env(seeded_pg)
+    create_active_account(seeded_pg, user_id="usr_dealer_new", email="dlr.new@voltra.example", full_name="New Dealer", role="DEALER", password="Password123!")
+    dlr_new = TestClient(app)
+    dlr_new_csrf = login_client(dlr_new, email="dlr.new@voltra.example", password="Password123!")
+
+    img = _make_img("JPEG", (120, 90), (50, 140, 210))
+    detail = aud.get(f"/api/v1/audits/{aid}").json()
+    rid = detail["rules"][0]["rule_id"]
+    _upload_and_finalize(dlr, dlr_csrf, aid, rid, img, "rec_1")
+    cur_rev = dlr.get(f"/api/v1/audits/{aid}").json()["revision"]
+    sub = dlr.post(
+        f"/api/v1/audits/{aid}/submissions",
+        json={"idempotency_key": "sub-rec-1", "submission_type": "initial"},
+        headers={**csrf_headers(dlr_csrf), "If-Match": f'"{cur_rev}"', "Idempotency-Key": "sub-rec-1"},
+    )
+    assert sub.status_code == 202
+
+    # Unassign outlet dealer BEFORE deciding: all-pass MUST stay allowed, fail MUST block!
+    eng = build_engine(seeded_pg)
+    sf = build_session_factory(eng)
+    try:
+        with session_scope(sf) as s:
+            outlet = s.get(Outlet, "outlet_voltra_s17")
+            assert outlet is not None
+            outlet.assigned_dealer_user_id = None
+
+        # Decide FAIL -> preview MUST block with ready_for_approval=False & empty eligible_owners
+        assert aud.post(
+            f"/api/v1/audits/{aid}/rules/{rid}/decision",
+            json={"decision_type": "manual_decision", "final_outcome": "fail", "reason": "Defect found"},
+            headers=csrf_headers(aud_csrf),
+        ).status_code == 200
+        prev_blocked = aud.get(f"/api/v1/audits/{aid}/approval-preview").json()
+        assert prev_blocked["ready_for_approval"] is False
+        assert prev_blocked["eligible_owners"] == []
+        assert any("DEALER" in b for b in prev_blocked["blocking_reasons"])
+        assert aud.post(
+            f"/api/v1/audits/{aid}/complete-review",
+            json={"task_specs": [{
+                "rule_id": rid,
+                "owner_user_id": "usr_aud_c",
+                "instruction": "Should fail because auditor cannot own task",
+                "proof_requirement": "Daylight photo",
+                "severity": "major",
+                "due_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+            }]},
+            headers={**csrf_headers(aud_csrf), "If-Match": f'"{prev_blocked["revision"]}"', "Idempotency-Key": "apr-nodealer"},
+        ).status_code == 422
+
+        # Flip to PASS -> all-pass MUST succeed even with NO dealer assigned!
+        assert aud.post(
+            f"/api/v1/audits/{aid}/rules/{rid}/decision",
+            json={"decision_type": "manual_decision", "final_outcome": "pass", "reason": "Actually clear"},
+            headers=csrf_headers(aud_csrf),
+        ).status_code == 200
+        prev_pass = aud.get(f"/api/v1/audits/{aid}/approval-preview").json()
+        assert prev_pass["ready_for_approval"] is True
+        ok_pass = aud.post(
+            f"/api/v1/audits/{aid}/complete-review",
+            json={"summary_note": "All pass with no dealer needed"},
+            headers={**csrf_headers(aud_csrf), "If-Match": f'"{prev_pass["revision"]}"', "Idempotency-Key": "apr-allpass"},
+        )
+        assert ok_pass.status_code == 200
+        assert ok_pass.json()["status"] == "closed"
+        assert ok_pass.json()["task_ids_created"] == []
+
+        # Restore original dealer and test post-approval reassignment recovery on a second v3 audit
+        with session_scope(sf) as s:
+            outlet = s.get(Outlet, "outlet_voltra_s17")
+            assert outlet is not None
+            outlet.assigned_dealer_user_id = "usr_dealer_s17"
+
+        aid2 = adm.post(
+            "/api/v1/audits",
+            json={
+                "outlet_id": "outlet_voltra_s17",
+                "checklist_id": "chk_retail_compliance",
+                "checklist_version": "1.0.0",
+                "assigned_auditor_user_id": "usr_aud_c",
+                "due_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+                "lifecycle_version": "v3",
+            },
+            headers=csrf_headers(adm_csrf),
+        ).json()["audit_id"]
+        _upload_and_finalize(dlr, dlr_csrf, aid2, rid, img, "rec_2")
+        rev2 = dlr.get(f"/api/v1/audits/{aid2}").json()["revision"]
+        assert dlr.post(
+            f"/api/v1/audits/{aid2}/submissions",
+            json={"idempotency_key": "sub-rec-2", "submission_type": "initial"},
+            headers={**csrf_headers(dlr_csrf), "If-Match": f'"{rev2}"', "Idempotency-Key": "sub-rec-2"},
+        ).status_code == 202
+        assert aud.post(
+            f"/api/v1/audits/{aid2}/rules/{rid}/decision",
+            json={"decision_type": "manual_decision", "final_outcome": "fail", "reason": "Sign damaged"},
+            headers=csrf_headers(aud_csrf),
+        ).status_code == 200
+        rev2b = aud.get(f"/api/v1/audits/{aid2}").json()["revision"]
+        apr2 = aud.post(
+            f"/api/v1/audits/{aid2}/complete-review",
+            json={"task_specs": [{
+                "rule_id": rid,
+                "owner_user_id": "usr_dealer_s17",
+                "instruction": "Replace damaged sign panel",
+                "proof_requirement": "Wide exterior daylight photo",
+                "severity": "major",
+                "due_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+            }]},
+            headers={**csrf_headers(aud_csrf), "If-Match": f'"{rev2b}"', "Idempotency-Key": "apr-rec-2"},
+        )
+        assert apr2.status_code == 200
+        tid = apr2.json()["task_ids_created"][0]
+
+        # Auditor CANNOT start or upload proof (403)
+        assert aud.post(
+            f"/api/v1/tasks/{tid}/start",
+            headers={**csrf_headers(aud_csrf), "If-Match": '"1"', "Idempotency-Key": "aud-start-bad"},
+        ).status_code == 403
+        assert aud.post(
+            f"/api/v1/tasks/{tid}/proof-evidence",
+            files={"file": ("p.jpg", img, "image/jpeg")},
+            headers=csrf_headers(aud_csrf),
+        ).status_code == 403
+
+        # Switch outlet dealer from usr_dealer_s17 -> usr_dealer_new
+        with session_scope(sf) as s:
+            outlet = s.get(Outlet, "outlet_voltra_s17")
+            assert outlet is not None
+            outlet.assigned_dealer_user_id = "usr_dealer_new"
+
+        # Old dealer is IMMEDIATELY revoked on task start (403)
+        assert dlr.post(
+            f"/api/v1/tasks/{tid}/start",
+            headers={**csrf_headers(dlr_csrf), "If-Match": '"1"', "Idempotency-Key": "old-dlr-start"},
+        ).status_code == 403
+
+        # Task read shows owner_eligible=False and eligible_dealer_user_id=usr_dealer_new
+        t_view = adm.get(f"/api/v1/tasks/{tid}").json()
+        assert t_view["owner_eligible"] is False
+        assert t_view["eligible_dealer_user_id"] == "usr_dealer_new"
+
+        # Non-admin (auditor/new dealer) cannot call reassign-owner (403)
+        assert aud.post(
+            f"/api/v1/tasks/{tid}/reassign-owner",
+            json={"owner_user_id": "usr_dealer_new", "reason": "Unauthorized"},
+            headers={**csrf_headers(aud_csrf), "If-Match": '"1"', "Idempotency-Key": "rso-aud-403"},
+        ).status_code == 403
+        assert dlr_new.post(
+            f"/api/v1/tasks/{tid}/reassign-owner",
+            json={"owner_user_id": "usr_dealer_new", "reason": "Unauthorized"},
+            headers={**csrf_headers(dlr_new_csrf), "If-Match": '"1"', "Idempotency-Key": "rso-dlr-403"},
+        ).status_code == 403
+
+        # Admin cannot reassign to auditor (422)
+        assert adm.post(
+            f"/api/v1/tasks/{tid}/reassign-owner",
+            json={"owner_user_id": "usr_aud_c", "reason": "Invalid target"},
+            headers={**csrf_headers(adm_csrf), "If-Match": '"1"', "Idempotency-Key": "rso-bad-422"},
+        ).status_code == 422
+
+        # Admin reassigns validly to usr_dealer_new -> revision=2, replay works, stale 412 fails
+        rso = adm.post(
+            f"/api/v1/tasks/{tid}/reassign-owner",
+            json={"owner_user_id": "usr_dealer_new", "reason": "Outlet dealer changed"},
+            headers={**csrf_headers(adm_csrf), "If-Match": '"1"', "Idempotency-Key": "rso-ok-1"},
+        )
+        assert rso.status_code == 200, rso.text
+        assert rso.json()["owner_user_id"] == "usr_dealer_new"
+        assert rso.json()["owner_eligible"] is True
+        assert rso.json()["revision"] == 2
+        replay = adm.post(
+            f"/api/v1/tasks/{tid}/reassign-owner",
+            json={"owner_user_id": "usr_dealer_new", "reason": "Outlet dealer changed"},
+            headers={**csrf_headers(adm_csrf), "If-Match": '"1"', "Idempotency-Key": "rso-ok-1"},
+        )
+        assert replay.status_code == 200 and replay.headers.get("x-idempotent-replay") == "true"
+
+        # New dealer starts, uploads, and submits proof; auditor accepts to close!
+        st = dlr_new.post(
+            f"/api/v1/tasks/{tid}/start",
+            headers={**csrf_headers(dlr_new_csrf), "If-Match": '"2"', "Idempotency-Key": "new-start-1"},
+        )
+        assert st.status_code == 200, st.text
+        pe = dlr_new.post(
+            f"/api/v1/tasks/{tid}/proof-evidence",
+            files={"file": ("fresh.jpg", _make_img("JPEG", (120, 90), (20, 200, 80)), "image/jpeg")},
+            headers=csrf_headers(dlr_new_csrf),
+        )
+        assert pe.status_code == 201, pe.text
+        ps = dlr_new.post(
+            f"/api/v1/tasks/{tid}/proof",
+            json={"evidence_ids": [pe.json()["evidence_id"]], "note": "Replaced sign"},
+            headers={**csrf_headers(dlr_new_csrf), "If-Match": '"3"', "Idempotency-Key": "new-proof-1"},
+        )
+        assert ps.status_code == 200, ps.text
+        pid = ps.json()["proof_attempts"][0]["proof_id"]
+        # Admin CANNOT decide proof (403)
+        assert adm.post(
+            f"/api/v1/tasks/{tid}/decision",
+            json={"proof_id": pid, "decision": "accept", "reason": "Admin forbidden"},
+            headers={**csrf_headers(adm_csrf), "If-Match": '"4"', "Idempotency-Key": "adm-dec-403"},
+        ).status_code == 403
+        # Assigned auditor accepts -> closed!
+        acc = aud.post(
+            f"/api/v1/tasks/{tid}/decision",
+            json={"proof_id": pid, "decision": "accept", "reason": "Verified new sign"},
+            headers={**csrf_headers(aud_csrf), "If-Match": '"4"', "Idempotency-Key": "aud-acc-1"},
+        )
+        assert acc.status_code == 200, acc.text
+        assert acc.json()["audit_status"] == "closed"
+    finally:
+        eng.dispose()

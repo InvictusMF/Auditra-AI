@@ -294,7 +294,7 @@ class RationalScoreDto(BaseModel):
 class TaskOwnerOptionDto(BaseModel):
     user_id: str
     full_name: str
-    role: Literal["DEALER", "AUDITOR", "ADMIN"]
+    role: Literal["DEALER"]
 
 
 class ApprovalPreviewItemDto(BaseModel):
@@ -465,6 +465,9 @@ class CorrectiveTaskDto(BaseModel):
     resolved_by: str | None = None
     resolved_at: datetime | None = None
     created_at: datetime
+    owner_eligible: bool = True
+    eligible_dealer_user_id: str | None = None
+    eligible_dealer_name: str | None = None
     proof_attempts: list[ProofAttemptDto] = Field(default_factory=list)
     decisions: list[ProofVerificationDecisionDto] = Field(default_factory=list)
 
@@ -481,6 +484,11 @@ class SubmitTaskProofRequest(BaseModel):
 class VerifyTaskProofRequest(BaseModel):
     proof_id: str = Field(min_length=1, max_length=64)
     decision: Literal["accept", "reject"]
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class ReassignTaskOwnerRequest(BaseModel):
+    owner_user_id: str = Field(min_length=1, max_length=64)
     reason: str = Field(min_length=3, max_length=1000)
 
 
