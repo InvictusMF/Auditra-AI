@@ -327,6 +327,10 @@ class Audit(Base):
             "revision >= 1",
             name="ck_audits_revision_positive",
         ),
+        CheckConstraint(
+            "deadline_revision >= 1",
+            name="ck_audits_deadline_revision_positive",
+        ),
     )
 
     audit_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -359,6 +363,7 @@ class Audit(Base):
         String(8), nullable=False, default="v2", server_default="v2"
     )
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    deadline_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     superseded_by_audit_id: Mapped[str | None] = mapped_column(
         String(64),
         ForeignKey("audits.audit_id", ondelete="SET NULL", use_alter=True),

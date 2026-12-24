@@ -6,6 +6,7 @@ const baseUrl = process.env.PW_BASE_URL || `http://127.0.0.1:${webPort}`;
 
 export default defineConfig({
   testDir: "./e2e",
+  testIgnore: /b3-live-integration\.spec\.ts/,
   fullyParallel: false,
   workers: 1,
   retries: 0,

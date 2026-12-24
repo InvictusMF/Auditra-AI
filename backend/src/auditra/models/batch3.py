@@ -380,6 +380,14 @@ class EvidenceDerivation(Base):
             "privacy_disposition IN ('cleared', 'blocked_consent_absent', 'blocked_consent_withdrawn', 'blocked_uncertain_masking', 'blocked_insufficient_clearance')",
             name="ck_evidence_derivations_disposition",
         ),
+        CheckConstraint(
+            "clearance_decision IS NULL OR clearance_decision IN ('clear_no_mask', 'clear_with_masks', 'withhold_manual', 'system_blocked')",
+            name="ck_evidence_derivations_decision",
+        ),
+        CheckConstraint(
+            "clearance_scope IS NULL OR clearance_scope IN ('evidence', 'correction_proof', 'reference_image')",
+            name="ck_evidence_derivations_scope",
+        ),
     )
 
     derivation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -404,6 +412,15 @@ class EvidenceDerivation(Base):
     consent_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("privacy_consents.consent_id", ondelete="SET NULL"), nullable=True
     )
+    cleared_by_user_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("accounts.user_id", ondelete="SET NULL"), nullable=True
+    )
+    reviewer_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    clearance_scope: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_sha256_hex: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    clearance_decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    clearance_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -533,6 +550,7 @@ class CorrectiveTask(Base):
         UniqueConstraint("baseline_id", "rule_id", name="uq_tasks_baseline_rule"),
         UniqueConstraint("task_id", "audit_id", name="uq_tasks_id_audit"),
         CheckConstraint("revision >= 1", name="ck_tasks_revision_positive"),
+        CheckConstraint("deadline_revision >= 1", name="ck_tasks_deadline_revision_positive"),
         CheckConstraint(
             "status IN ('open', 'in_progress', 'awaiting_verification', 'resolved')",
             name="ck_tasks_status",
@@ -565,6 +583,7 @@ class CorrectiveTask(Base):
         String(64), ForeignKey("accounts.user_id", ondelete="RESTRICT"), nullable=False
     )
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    deadline_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="open", server_default="open")
     weight_snapshot: Mapped[int] = mapped_column(Integer, nullable=False)
     severity: Mapped[str] = mapped_column(String(16), nullable=False)

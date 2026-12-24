@@ -1,134 +1,127 @@
-# Auditra AI — Batch 3 Frontend & Release Verification Report
+# Auditra AI — Batch 3 Final Integration & Closure Verification Report
 
-- **Branch:** `feat/b3-audit-workspaces-release`
-- **Base (`origin/main`):** `7e6378f` (`PR #22` vision adapter merged; includes `PR #23` backend lifecycle at `ebc476e` and `82b2337` README baseline)
-- **Owner:** Muhammad Faaiz Ansari (`@InvictusMF`, Issue `#19`)
-- **Coordinating PRs / Issues:** Uchit Bhirud (`@uchitbhirud2007-boop`, `#20` / `PR #23` merged at `ebc476e`), Veer Bora (`@veerbora019-star`, `#21` / `PR #22` merged at `7e6378f`)
-- **Budget Constraint:** `INR 0` (zero live Gemini calls, zero paid cloud add-ons, zero external tracking)
-- **Production Readiness Verdict:** **NOT PRODUCTION READY** (see Section 4 backend privacy/RBAC/preview/PDF blockers below; external AI remained disabled during all verification runs)
+- **Integration Branch:** `fix/b3-final-integration`
+- **Base (`origin/main`):** `cb9978b1f7d940cec92170910deb1d46378905fd` (includes `ebc476e` PR `#23` backend, `7e6378f` PR `#22` vision adapter, and `cb9978b` PR `#24` web workspaces)
+- **Owner:** Muhammad Faaiz Ansari (`@InvictusMF`, final integration across `#19`, `#20`, and `#21`)
+- **Budget Constraint:** `INR 0` (zero live Gemini calls, zero paid APIs, zero external tracking, zero real client photos or secrets)
+- **Readiness Verdict:**
+  - **Batch 3 Local Integration:** **PASS** (all local checks green together on final code; ready to close `#19`, `#20`, and `#21` on merge into `main`)
+  - **Hosted Staging (`Vercel` / `Render` / S3 `direct_put`):** **NOT RUN** (not provisioned or authorized in this run — see Section 5)
+  - **Private Evaluation (`Batch 4`):** **BLOCKED** (client-authorized labeled dealership evidence & live Gemini eval intentionally deferred; explicitly permitted honest blocker under `#20`)
+  - **Production Readiness:** **NOT PRODUCTION READY** until hosted staging, automated PII detection (or formal human clearance sign-off), client policy sign-off on weights/grades/SLAs, and private evaluation complete.
 
 ---
 
-## 1. Environment & Versions Tested
+## 1. Environment & Verified Tooling
 
 - **OS / Shell:** Windows 11, Windows PowerShell 5.1
-- **Node / Next.js:** Next.js `15.5.29`, React `19`, TypeScript `5.7`, Tailwind CSS `v4`, `@phosphor-icons/react`, Playwright `1.66.0`, `@axe-core/playwright` `4.14.1`
-- **Python / Backend:** Python `3.12`, `uv 0.13.14`, FastAPI, SQLAlchemy 2, Alembic (`20261220_0004` head), `fpdf2 2.9.0`, `openpyxl 3.1.5`, `argon2-cffi 25.1.0`
-- **Database:** Local native **PostgreSQL `18.6`** using disposable `_test` database (`auditra_b3_release_test`, dropped cleanly after run; `auditra_dev` untouched)
-- **Proxy Mode:** Same-origin `/api/proxy/[...path]` with strict allowlist (`auth`, `admin`, `audits`, `evidence`, `reference-images`, `tasks`, `analytics`, `notifications`, `reports`, `jobs`), strong quoted `If-Match` / `ETag`, `Idempotency-Key` / `X-Idempotent-Replay`, sanitized attachment filenames, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`.
+- **Frontend:** Next.js `15.5.29`, React `19`, TypeScript `5.7`, Tailwind CSS `v4`, `@phosphor-icons/react`, Playwright `1.66.0`, `@axe-core/playwright` `4.14.1`
+- **Backend:** Python `3.12.16`, `uv`, FastAPI, SQLAlchemy 2, Alembic (`20261224_0005` head), `fpdf2 2.9.0`, `openpyxl 3.1.5`, `argon2-cffi 25.1.0`
+- **Databases (disposable local `_test` only; `auditra_dev` untouched):**
+  - `auditra_test` (full 342-test pytest suite)
+  - Unique per-run owned `auditra_b3_demo_<ts>_<hex>_test` (live browser harness, collision-refusing, dropped only when created by that run)
+  - Unique per-run `auditra_b3_demo_upg_*_test`, `auditra_b3_demo_rst_*_test`, and `auditra_b3_demo_perf_*_test` (legacy upgrade, restore drill, and perf benchmark; dropped cleanly on exit)
+- **PostgreSQL:** Native PostgreSQL `18.6` (`localhost`)
+- **Offline Provider Safety:** `AUDITRA_GEMINI_API_KEY=""`, `AUDITRA_ANALYSIS_AUTO_DISPATCH=false`, `AUDITRA_ALLOW_DEV_HEADER_AUTH=false`
 
 ---
 
-## 2. Verification Summary & Exit Codes
+## 2. Final Verification Summary & Exit Codes
 
-| Suite | Environment | Command | Exit | Result |
+| Suite / Check | Environment | Command | Exit | Result |
 |---|---|---|---|---|
-| Unit & contract tests | Local Node (`apps/web`) | `npm.cmd test` | `0` | **52 passed, 0 failed** (`12` suites; `+9` new tests vs `43` baseline: `8` in `contracts-b3.test.ts` + `1` Batch 3 proxy/PDF test in `proxy.test.ts`) |
-| ESLint | Local (`apps/web`) | `npm.cmd run lint` | `0` | **0 errors, 0 warnings** |
-| TypeScript | Local (`apps/web`) | `npm.cmd run typecheck` | `0` | **0 errors** |
-| Production build | Local (`apps/web`) | `npm.cmd run build` | `0` | **27 routes compiled cleanly** (`22/22` static pages) |
-| Stubbed Playwright + `axe-core` | Chromium (`next start` -> `tests/stub-upstream.mjs`) | `npm.cmd run test:e2e` | `0` | **12 passed, 0 failed** (`48.8s`) across `360`, `390`, `768`, `1366`, `1920` px and non-IST TZ |
-| Mechanical UI detector | Local (`impeccable detect`) | `impeccable.cmd detect --json <changed paths>` | `0` | **`[]` (0 findings)** |
-| Live Local Integration Smoke | Isolated PG `18.6` (`auditra_b3_release_test`) + live `uvicorn` + standalone `auditra.worker --once` (`GEMINI_API_KEY=""`) | `live_b3_smoke.py` | `0` | **`LIVE_B3_INTEGRATION=PASS`** (`alembic upgrade head`, 6-photo intent/finalize batch, `worker --once processed=6`, `65.0 -> 85.0 -> 85.0 (reject) -> 100.0 (closed)`, analytics, dealer `403`, private PDF `no-store` + `nosniff`) |
-| Hosted Staging (`Vercel` / `Render`) | Not provisioned / not authorized | — | — | **NOT RUN** (see Section 6) |
+| Vision contract isolation | Local Python (`backend/`) | `python -m uv run python -c "import sys, auditra.vision.contracts as c ..."` | `0` | **`AnalysisJobInput AnalysisJobResult ProposedFindingV2`** (zero `fastapi`/`sqlalchemy`/`google.genai`/`storage` imports) |
+| Lockfile & Alembic head | Local (`backend/`) | `python -m uv lock --check; python -m uv run alembic heads` | `0` | **`68` packages resolved**, head **`20261224_0005 (head)`** |
+| Legacy Upgrade + `alembic check` | Unique `auditra_b3_demo_upg_*_test` | `verify_mig_restore_perf.py` (`20261215_0003 -> head`) | `0` | **`UPGRADE_CHECK=PASS`** (`legacy_row=('review_completed', 'v2', 1)`, `tables=40`, `No new upgrade operations detected.`) |
+| PG Backup & Restore Drill | `upg_*_test` → `rst_*_test` | `verify_mig_restore_perf.py` (`pg_dump` + `psql`) | `0` | **`RESTORE_DRILL=PASS`** (`dump_bytes=116824`, `tables=40/40`, `alembic=20261224_0005`, `audits=1/1`) |
+| **Full Backend `pytest -v`** | Disposable `auditra_test` | `python -m uv run pytest -v` | `0` | **`342 passed, 0 failed, 0 skipped`** (`11` deprecation warnings, `8m47s`) — includes `173` focused vision B2/B3 tests, `test_b3_integration_fixes.py`, and `test_b3_completion_closure.py` (`5 passed in 41.11s`, covering `DEALER`-only ownership, no-dealer blocker, all-pass allowed, old-dealer `403` revocation, and `reassign-owner` recovery) |
+| **Performance & 6-Image PDF** | Unique `auditra_b3_demo_perf_*_test` | `perf_check_final.py` (`100` audits, `3×30` concurrent requests) | `0` | **`PERF_BENCH=PASS`**: `overview_adm_p95=473.5 ms`, `rankings_aud_p95=497.0 ms`, `overview_dlr_p95=124.6 ms`, **`overall_p95=473.5 ms`** (target `<3000 ms`), median `278.1 ms`, **`pdf_6img=1038.7 ms`** (`74,947` bytes, target `<10,000 ms`) |
+| Web unit & contract tests | Local Node (`apps/web/`) | `npm.cmd test` | `0` | **`53 passed, 0 failed`** (`12` suites; includes negative assertions dropping `AUDITOR`/`ADMIN` from `eligible_owners`) |
+| ESLint, TypeScript & Build | Local (`apps/web/`) | `npm.cmd run lint; npm.cmd run typecheck; npm.cmd run build` | `0` | **`0` errors, `0` warnings**; **`27` routes compiled** (`22/22` static) |
+| Stubbed Playwright + `axe-core` | Chromium (`next start` → `stub-upstream.mjs`) | `npm.cmd run test:e2e` | `0` | **`12 passed, 0 failed`** (`53.3s`, viewports `360`/`390`/`768`/`1366`/`1920` px, non-IST TZ) |
+| **Unseeded Live Local Browser E2E + Worker** | Real `Next.js :3200` + `FastAPI :8200` + unique owned PG18 `auditra_b3_demo_20261224092851_4650c3_test` + `worker --once` (`GEMINI_API_KEY=""`) | `python -m uv run python scripts/run_live_b3_demo.py` | `0` | **`2 passed (53.3s)`**, **`worker_pre_exit=0 playwright_exit=0 worker_post_exit=0`** (`2` overdue alerts emitted pre-run, `15` offline jobs processed post-run): **Journey A (`20.0s`)** — 54-Q XLSX import, resolve 2 blank types, ref upload + `PrivacyClearancePanel` clear, publish, clone, assign new `v3` audit, `390 px` dealer multi-batch upload (`20/20` cap + photo 21 in batch 2); **Journey B (`31.5s`)** — **zero pre-seeded baselines/tasks**, full UI assign/capture/submit/review for `[20,20,15,15,15,15]` Outlet B (`100.0` closed) & Outlet A (`65.0` -> dealer-only `ownerSelectOptions` -> real HTTP `412` preserving summary & `task_specs` -> Baseline PDF `%PDF-` `private, no-store` `nosniff` checksum retained unchanged -> `65.0 → 85.0 → 85.0 (reject) → 100.0 (closed once)` -> `axe-core` green on `390 px` dealer analytics & zero rankings -> `#1 Voltra Mumbai Beta 100.0` above `#2 Voltra Pune Alpha 65.0 → 100.0` -> Admin zero Accept/Reject buttons) |
+| Hosted Staging (`Vercel`/`Render`/S3) | Not provisioned / not authorized | — | — | **NOT RUN** (see Section 5) |
 
 ---
 
-## 3. Live Batch 3 Route & Capability Map
+## 3. Completion Pass Functional Closures (Added on Top of First Integration Pass)
 
-| UI Route | Role(s) | Live Backend Endpoint(s) | Revision / Headers | Notes |
-|---|---|---|---|---|
-| `/admin/checklists/import` | `ADMIN` | `POST /api/v1/admin/checklists/import/preview`, `POST /api/v1/admin/checklists/import` | CSRF, Origin, multipart `.xlsx` | Dry-run preview (`5` groups, `26` focus areas, `54` questions, `2` unresolved blockers), explicit draft commit |
-| `/admin/checklists/[checklistId]/versions/[version]` | `ADMIN` | `GET .../versions/{version}/diff?compare_to=`, rule CRUD, `POST .../publish`, `POST .../clone` | CSRF, Origin | Diff viewer wired; immutable publish preserved |
-| `/admin/audits` | `ADMIN` | `POST /api/v1/audits` (`lifecycle_version: "v3" \| "v2"`) | CSRF, Origin | Defaults new assignments to `v3` |
-| `/admin/audits/[auditId]` | `ADMIN` (read-only) | `GET /audits/{id}`, `POST /audits/{id}/supersede`, `GET /audits/{id}/reports`, `GET /audits/{id}/jobs`, `GET /audits/{id}/history` | `If-Match` + `Idempotency-Key` on `supersede` | Strict `T=0` unscorable replacement; **zero** admin approval/proof buttons |
-| `/dealer/audits/[auditId]` | `DEALER` (assigned outlet) | `GET /capture-plan`, `POST /consent`, `POST /upload-batches`, `GET /upload-batches/{id}`, `POST /upload-intents`, `POST /upload-intents/{id}/finalize`, `POST /evidence/{id}/link-views`, `DELETE /draft/evidence/{id}`, `POST /submissions` | `If-Match` (`audit.revision` / `batch.revision`), `Idempotency-Key`, body `batch_revision` | Auto-selects `CaptureWizardV3` for `v3`, preserves legacy Batch 2 form for `v2` |
-| `/auditor` | `AUDITOR` | `GET /api/v1/audits` | Session cookie | Priority sorted (`overdue -> active review status -> earliest due -> stable ID`) |
-| `/auditor/audits/[auditId]` | `AUDITOR` (assigned) | `GET /review`, `POST /rules/{id}/decision`, `GET /reuse-candidates`, `POST /reuse-candidates/{id}/disposition`, `GET /approval-preview`, `POST /complete-review`, `GET /reports`, `GET /jobs` | `If-Match: "<audit.revision>"`, `Idempotency-Key` on `complete-review` | Suppresses projected scores when any rule lacks terminal decision; preserves unsent `summaryNote` on `412`; includes box suppression & text alternatives |
-| `/tasks`, `/tasks/[taskId]` | `DEALER`, `AUDITOR`, `ADMIN` (read-only) | `GET /api/v1/tasks`, `GET /tasks/{id}`, `POST /tasks/{id}/start`, `POST /tasks/{id}/proof-evidence`, `POST /tasks/{id}/proof`, `POST /tasks/{id}/decision` | `If-Match: "<task.revision>"`, `Idempotency-Key` | Side-by-side before/ref/after proof comparison; **ADMIN strictly read-only** |
-| `/analytics` | `ADMIN`, `AUDITOR`, `DEALER` (own outlet, no rankings/sim) | `GET /analytics/{overview,categories,trends,rankings,corrective-actions,drilldown}`, `POST /audits/{id}/simulate-score` | Session cookie; URL query state (`start_date`, `end_date` IST) | `null` rendered as `—`; peer rankings honestly labelled **current score** and hidden from dealers |
-| `/notifications` | All roles (own inbox) | `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read` | CSRF, Origin | Role-aware safe deep links; marking read never deletes history |
-| `/reports` | All roles (audience-scoped) | `GET /audits/{id}/reports`, `POST /audits/{id}/reports`, `POST /reports/{id}/retry`, `GET /reports/{id}/download` | `private, no-store`, `nosniff` | Polls `GET /audits/{id}/reports` because `GET /reports/{id}` is absent |
+| Gap | Fix Implemented | Evidence | Status |
+|---|---|---|---|
+| **Safe Disposable Demo DB Harness** | `backend/scripts/run_live_b3_demo.py` now generates a unique owned DB name (`auditra_b3_demo_<ts>_<hex>_test`), refuses non-loopback hosts and pre-existing collisions, never terminates unrelated sessions, and drops only when `created_by_this_run=True`. | `test_demo_db_harness_refuses_collisions_and_non_local` + live run `auditra_b3_demo_20261224084633_dacf87_test` | **RESOLVED** |
+| **A. Mandatory `task_specs` on `v3` Failures** | Backend `execute_v3_baseline_approval` requires explicit `task_specs[]` whenever `failed_rule_ids` is non-empty (`422` if omitted/missing/duplicate/extra/blank/naive/past/inactive/cross-outlet; zero hidden defaults; permits empty/omitted specs when zero failures). `CorrectiveTaskSpecInput` enforces stripped non-blank fields and aware UTC datetimes. `ApprovalPreviewDto` exposes scoped `eligible_owners[]`. `AuditorV3Panel.tsx` renders accessible per-failure forms with explicit **IST (+05:30)** entry converted to UTC, regenerates `Idempotency-Key` on any edit, and preserves `summaryNote` + all `taskSpecs` across HTTP `412`. | `test_mandatory_task_specs_eligible_owners_and_idempotency` + updated `test_batch3_scoring_and_tasks.py` / `test_batch3_acceptance_matrix.py` / `test_b3_integration_fixes.py` + `contracts-b3.test.ts` | **RESOLVED** |
+| **B. Authorized Privacy Clearance Workflow** | Forward migration `20261224_0005` adds `cleared_by_user_id`, `reviewer_role`, `clearance_scope`, `source_sha256_hex`, `clearance_decision`, `clearance_note`, and `evidence_version` to `evidence_derivations`. Added `GET/POST /api/v1/audits/{id}/evidence/{ev}/privacy(-clearance)` (assigned active `AUDITOR` distinct from dealer; `ADMIN`/`DEALER` → `403`) and `GET/POST /api/v1/reference-images/{id}/privacy(-clearance)` (`ADMIN` only). Local opaque slate-800 pixel painting is verified on save; consent absence/withdrawal keeps disposition blocked; `v3` worker checks cleared derivations for **both** evidence and template reference images; `POST /api/v1/jobs/{id}/retry` allows retrying previously privacy-blocked `completed` jobs strictly after consent + all asset clearances pass (replacing only system-blocked placeholder findings). Added reusable `PrivacyClearancePanel.tsx` wired into both auditor detail and admin checklist builder. | `test_privacy_clearance_workflow_reference_gate_and_retry` (recording fake spy verified zero raw fallback and exact derived bytes) + live 54-Q reference clearance UI | **RESOLVED** *(manual/explicit clearance; automated PII detector deferred)* |
+| **C. Tenant-Isolated Automatic Overdue Sweeps** | Forward migration `20261224_0005` adds nullable `accounts.company_id` plus `audits.deadline_revision` and `corrective_tasks.deadline_revision`. `sweep_overdue_notifications` isolates `ADMIN` recipients strictly by `company_id` (legacy `NULL` only in single-company deployments), checks active account status & current assignment, deduplicates by `(recipient, entity, deadline_revision, exact_utc_due)` (never minute-rounded), and runs automatically inside standalone `auditra.worker` during both idle and busy queues (`AUDITRA_WORKER_OVERDUE_SWEEP_INTERVAL_SECONDS`, plus once in `--once` mode). | `test_overdue_sweep_tenant_isolation_deadline_rev_and_worker` + live worker emitted `2` alerts visible in `/notifications` | **RESOLVED** |
+| **WCAG 2.1 `scrollable-region-focusable`** | Caught by live `axe-core` scan on `/analytics` at `390 px`. Added `tabIndex={0}`, `role="region"`, `aria-label`, and visible focus rings to all 4 horizontal table wrappers in `apps/web/src/app/analytics/page.tsx`. | Live `axe-core` `0` critical/serious violations on `390 px` dealer analytics | **RESOLVED** |
+| **D. Corrective Task Ownership Dead End** | Centralized `resolve_eligible_task_dealer(session, audit=..., fresh=True)` in `services/corrections.py`: only the **active `DEALER` currently assigned to `audit.outlet_id` within `audit.company_id`** (never `AUDITOR`/`ADMIN`) is offered in `eligible_owners[]` or accepted in `task_specs[]`. Added `owner_eligible`, `eligible_dealer_user_id`, `eligible_dealer_name` on `CorrectiveTaskDto`, immediate `403` revocation for displaced dealers on `start`/`proof-evidence`/`proof`, and audited `ADMIN`-only `POST /api/v1/tasks/{task_id}/reassign-owner` (`If-Match`, `Idempotency-Key`, unresolved `correction_open` tasks only, preserving proof history). Updated `AuditorV3Panel.tsx` (removed first-owner assumption, explicit dealer label, `412` stale-owner flag), `tasks/[taskId]/page.tsx` recovery banner, `contracts-b3.ts` fail-closed parser, stub handler, and tests. | `test_b3_completion_closure.py` (`5 passed in 41.11s`) + `contracts-b3.test.ts` + live Journey B `ownerSelectOptions` check | **RESOLVED** |
+| **E. Live `approval-preview` Refresh Bug** | Caught by unseeded Journey B: `AuditorV3Panel` only re-fetched `approval-preview` when `auditRevision` changed; because `record_human_rule_decision` does not increment `audit.revision`, `"Approve Baseline Atomically"` stayed disabled until manual reload. Added `externalRefreshKey={v3RefreshTick}` prop incremented after every saved rule decision and retake in `auditor/audits/[auditId]/page.tsx`. | Unseeded live Journey B passed (`31.5s`) + `lint`/`typecheck`/`build` (`0` warnings) + stubbed E2E (`12 passed`) | **RESOLVED** |
 
----
-
-## 4. Source-Verified Backend Discrepancies & Blockers (PR #23 `ebc476e` vs `contracts/batch-3/`)
-
-| # | Area / Source File | Expected (Contract) | Observed (Runtime `@ 7e6378f`) | Safe Frontend Mitigation | Owner |
-|---|---|---|---|---|---|
-| 1 | `backend/src/auditra/services/corrections.py:134` | Pending rules excluded from score preview | Feeds `(weight, "pass", False)` into `score_tuples` for undecided rules | `parseApprovalPreview` flags `has_undecided_items=true` & `pending_weight`; UI **suppresses** projected scores | Uchit (`#20`) |
-| 2 | `backend/src/auditra/api/tasks.py:424` | Only assigned `AUDITOR` accepts/rejects proofs | Uses `require_auditor_or_admin_mutation` without blocking `ADMIN` | UI **never** renders accept/reject buttons for `ADMIN` | Uchit (`#20`) |
-| 3 | `backend/src/auditra/services/analytics.py:217` | Outlet ranking by baseline `original_score` | Ranks by `current_score` and returns `regional_average_current_score` | Labelled explicitly as **Current Score Ranking (Server-Computed)** | Uchit (`#20`) |
-| 4 | `backend/src/auditra/api/reports.py` | `GET /api/v1/reports/{id}` detail polling endpoint | Absent; only `GET /audits/{id}/reports` exists (returns flat array) | Bounded polling uses `GET /audits/{id}/reports` | Uchit (`#20`) |
-| 5 | `backend/src/auditra/api/tasks.py:155` | Paginated envelope on `GET /api/v1/tasks` | Returns flat JSON array `list[CorrectiveTaskDto]` | Strict parser handles flat array & paginated envelope | Uchit (`#20`) |
-| 6 | `backend/src/auditra/api/admin_checklists.py:926` | `GET /admin/checklists/{id}/diff?base_version=&target_version=` | `GET /admin/checklists/{id}/versions/{version}/diff?compare_to=` | API client uses live runtime route & `compare_to` param | Uchit (`#20`) |
-| 7 | `backend/src/auditra/api/analytics.py` | `date_from` / `date_to` query params | `start_date` / `end_date` query params | API client uses `start_date` / `end_date` | Uchit (`#20`) |
-| 8 | `backend/src/auditra/api/audits_b3.py:397` | `If-Match` header on `upload-intents` | `batch_revision` in JSON body (not header); `upload-batches` omits `If-Match` | Client sends `batch_revision` in body and `If-Match` on `finalize` | Uchit (`#20`) |
-| 9 | `backend/src/auditra/schemas/admin.py` | `ChecklistVersionDto` includes `revision`, rule `verification_mode` & `answer_type_status` | Fields absent from `ChecklistVersionDto` / `ChecklistRuleDto` | Cannot call `PATCH .../answer-type` or `reference-approvals` reliably without `checklist.revision` from GET; flagged for follow-up | Uchit (`#20`) |
-| 10 | `backend/src/auditra/services/jobs.py:352` & `privacy_pipeline.py:114` & `config.py:92` | Never fall back to raw unredacted bytes; full masking; `b3-v1.0` default prompt | Falls back to `raw_bytes` when `derived_privacy_key` absent; `masked_regions=[]` (EXIF stripped only); default `gemini_prompt_version="b2-v1.0"` | External AI kept disabled during all tests; system marked **NOT PRODUCTION READY** | Uchit (`#20`) / Veer (`#21`) |
-| 11 | `backend/src/auditra/services/pdf_reports.py:36` | Full Unicode PDF rendering & masking verification | Uses `latin-1` replace fallback & embeds thumbnails without checking masking certainty | Flagged in report; server PDF generation untouched | Uchit (`#20`) |
-| 12 | `backend/src/auditra/api/tasks.py:143` | `simulate-score` accessible to `DEALER` (own published audit) | `AUDITOR` / `ADMIN` only (`DEALER -> 403`) | Simulator hidden from `DEALER` in UI | Uchit (`#20`) |
+### Prior 12 Discrepancy Ledger Items (from PR `#24`)
+All 12 prior items remain resolved or reconciled in `contracts/batch-3/OPENAPI-DIFF.md` §3:
+1. `approval-preview` pending-as-pass guard (`RESOLVED`), 2. `ADMIN` proof decision `403` (`RESOLVED`), 3. Analytics ranking by immutable `original_score` with competition ties (`RESOLVED`), 4. `GET /api/v1/reports/{report_id}` (`RESOLVED`), 5. `GET /api/v1/tasks` flat array (`RECONCILED`), 6. Checklist diff `?compare_to=` (`RECONCILED`), 7. Analytics `start_date`/`end_date` IST params (`RECONCILED`), 8. `upload_mode` capability negotiation + `batch_revision` body (`RECONCILED / RESOLVED`), 9. Checklist version/rule metadata + strong `ETag` + UI resolutions (`RESOLVED`), 10. Zero raw-image fallback + `b3-v1.0` prompt routing + retry consent gate (`RESOLVED`), 11. Unicode PDF `b3-pdf-2.0` + privacy-verified thumbnails only (`RESOLVED`), 12. `DEALER` read-only `simulate-score` (`RESOLVED`).
 
 ---
 
-## 5. Sanitized Screenshots (`docs/reports/screenshots/`)
+## 4. Sanitized Screenshots (`docs/reports/screenshots/`)
 
-All captures use synthetic data and test accounts only (zero client photos, zero secrets):
+**Live Local Stack (`Next.js` + `FastAPI` + `PostgreSQL 18.6`):**
+- Admin — Published immutable 54-Q checklist with `Ref Approved` & Alerts badge `1`: [`b3-live-admin-checklist.png`](screenshots/b3-live-admin-checklist.png)
+- Dealer — Live Mobile Analytics (`390 px`, zero page overflow, zero peer rankings, `65.0% -> 100.0%`, `axe-core` green): [`b3-live-dealer-mobile.png`](screenshots/b3-live-dealer-mobile.png)
+- Auditor — Live Analytics (`Voltra Mumbai Beta 100.0% #1` above `Voltra Pune Alpha 65.0% -> 100.0%`, Alerts badge `5`): [`b3-live-auditor-analytics.png`](screenshots/b3-live-auditor-analytics.png)
 
-- **Admin — Template Import Dry-Run Preview (`1366 px`):** [`b3-admin-import-desktop.png`](screenshots/b3-admin-import-desktop.png)
-- **Dealer — v3 Guided Capture Wizard (`390 px` mobile):** [`b3-dealer-wizard-mobile-390.png`](screenshots/b3-dealer-wizard-mobile-390.png)
-- **Dealer — Analytics Scoped View (`1366 px`, no peer rankings/simulator):** [`b3-dealer-analytics-desktop.png`](screenshots/b3-dealer-analytics-desktop.png)
-- **Auditor — Side-by-Side Proof Verification (`1366 px`, `65.0% -> 85.0%`):** [`b3-auditor-task-verify-desktop.png`](screenshots/b3-auditor-task-verify-desktop.png)
-- **Auditor — Analytics, Rankings & What-If Simulator (`1366 px`):** [`b3-auditor-analytics-desktop.png`](screenshots/b3-auditor-analytics-desktop.png)
-
-Breakpoint check observations (`360`, `390`, `768`, `1366`, `1920` px):
-- Zero horizontal overflow across all tested screens (`assertNoHorizontalOverflow` passed on all 12 Playwright specs).
-- `axe-core` caught one real `4.37:1` contrast issue on the active question row `Pending` label in `CaptureWizardV3.tsx`; fixed to `text-blue-900` / `text-slate-600` and re-verified green.
-- Visual inspection caught `Final PDF` button wrapping slightly in `AuditReportsPanel.tsx`, input/button alignment in `import/page.tsx`, and `TST-001` wrapping in `analytics/page.tsx`; all adjusted and rebuilt.
-
----
-
-## 6. Hosting, Proxy Cap & Rollback Notes
-
-- **Vercel Proxy Body Ceiling (`~4.5 MiB`) vs `10 MiB` Upload Contract:** Local tests pass up to `10,485,760` bytes directly through Next.js → FastAPI, **but hosted Vercel serverless functions enforce ~4.5 MiB request body caps**. Hosted `10 MiB` uploads MUST use `upload_mode: "direct_put"` with S3-compatible presigned PUT URLs (`uploadToSignedPutUrl` already implemented with `credentials: "omit"`, zero app cookies/CSRF/redirect, and zero URL logging). Hosted `10 MiB` upload is **NOT RUN / BLOCKED** until S3-compatible storage and staging credentials are provisioned.
-- **Safe Rollback:** Frontend changes are isolated strictly to `apps/web/**`, `README.md`, and `docs/reports/batch-3-verification.md` + sanitized screenshots. Batch 1–2 `v2` routes and `review_completed` read-only compatibility remain intact. Reverting this PR cleanly restores Batch 2 UI without requiring database rollbacks.
-- **Hosted Checks (`NOT RUN`):** Provisioned staging verification for Render API + standalone worker heartbeat, durable shared object storage, Vercel/Render cookie/CSRF/Origin/CORS policy, and `health/live` + `health/ready` requires explicit authorization and staging provisioning.
+**Stubbed Playwright (`axe-core` checked):**
+- Admin import preview: [`b3-admin-import-desktop.png`](screenshots/b3-admin-import-desktop.png)
+- Dealer v3 capture wizard (`390 px`): [`b3-dealer-wizard-mobile-390.png`](screenshots/b3-dealer-wizard-mobile-390.png)
+- Dealer analytics (`1366 px`): [`b3-dealer-analytics-desktop.png`](screenshots/b3-dealer-analytics-desktop.png)
+- Auditor task verification (`1366 px`): [`b3-auditor-task-verify-desktop.png`](screenshots/b3-auditor-task-verify-desktop.png)
+- Auditor analytics (`1366 px`): [`b3-auditor-analytics-desktop.png`](screenshots/b3-auditor-analytics-desktop.png)
 
 ---
 
-## 7. Complete Traceability Matrix (`F01–F16` & `T01–T10`)
+## 5. Rollback, Hosting & Remaining External Prerequisites
 
-| Key | Area | Stubbed Proof | Local Live Integrated (`PG 18.6` + `FastAPI` + `worker`) | Hosted | Status / Dependency |
-|---|---|---|---|---|---|
-| **F01** | Accounts & sessions | Playwright `auth-and-admin.spec.ts` PASS | Spoof header `401`, cookie+CSRF login PASS | NOT RUN | PASS (local) |
-| **F02** | Outlets | Playwright `auth-and-admin.spec.ts` PASS | 3 outlets seeded cleanly | NOT RUN | PASS (local) |
-| **F03** | Rule & reference publishing | `b3-full-lifecycle.spec.ts` import preview (`5/26/54/2`) + diff component + unit tests PASS | Checklist v3 rules seeded | NOT RUN | PARTIAL (runtime `ChecklistVersionDto` missing `revision`) |
-| **F04** | Assignment & deadlines | `admin/audits` v3 selector + `supersede` dialog + IST unit tests PASS | `POST /audits` v3 `201` PASS | NOT RUN | PASS (local) |
-| **F05** | Guided evidence & `N/A` | `CaptureWizardV3` + consent grant/withdraw E2E (`390`/`360` px) PASS | `capture-plan` + `consent` + 6-photo batch PASS | NOT RUN | PASS (local; `>20` batch client/backend contract wired) |
-| **F06** | Upload validation | `evidence-validation.test.ts` (`10,485,760` / `+1`) + `direct_put` helper PASS | Local multipart `intent/finalize` `201` PASS | NOT RUN | PARTIAL (hosted `4.5 MiB` proxy ceiling requires S3 `direct_put`) |
-| **F07** | Advisory analysis | `AuditJobsPanel` + privacy/manual-only guards PASS | `worker --once processed=6` (zero Gemini key) PASS | NOT RUN | BLOCKED for live AI (`privacy_pipeline` masking & `raw_bytes` fallback) |
-| **F08** | Comparison & overlays | `AnnotatedEvidenceCanvas` suppression + text alt + `bounding-overlay.test.ts` PASS | — | NOT RUN | PASS (stubbed/unit) |
-| **F09** | Auditor decisions | `auditor-review-retakes-authz.spec.ts` PASS | 6 manual rule decisions `200` PASS | NOT RUN | PASS (local) |
-| **F10** | Atomic approval | `contracts-b3.test.ts` pending-as-pass guard + `AuditorV3Panel` `412` preserve PASS | `approval-preview` + `complete-review` `65.0%` + 2 tasks PASS | NOT RUN | PASS (local; PR #23 `corrections.py:134` bug mitigated in UI) |
-| **F11** | Corrective task & proof | `b3-full-lifecycle.spec.ts` (`Start`, upload, submit, reject, replace) PASS | `proof-evidence` + `proof` `200` PASS | NOT RUN | PASS (local) |
-| **F12** | Re-verification | `65.0 → 85.0 → 85.0 → 100.0 closed` E2E + Admin zero-controls PASS | `65.0 → 85.0 → 85.0 → 100.0 closed` live PASS | NOT RUN | PASS (UI hides Admin buttons; backend `api/tasks.py:424` bug logged) |
-| **F13** | Notifications | Unread badge + `/notifications` mark-read + safe link unit tests PASS | Seeded/emitted durable notifications | NOT RUN | PASS (local) |
-| **F14** | Analytics | URL filters, IST dates, `—` empty denom, dealer no-ranking, simulator `85→100` E2E PASS | `overview` `65.0/100.0`, dealer rankings `403` PASS | NOT RUN | PASS (current-score ranking labelled honestly) |
-| **F15** | PDF snapshots | `/reports` generate/download + `proxy.test.ts` filename sanitization PASS | Final PDF `201`, `%PDF-`, `no-store`/`nosniff`, dealer `403` PASS | NOT RUN | PARTIAL (Unicode & masking check pending in backend PDF service) |
-| **F16** | History & provenance | `AuditHistoryPanel` + timeline E2E PASS | Events emitted & persisted | NOT RUN | PASS (local) |
-| **T01** | Permissions | Cross-role, CSRF, admin read-only E2E PASS | Spoof `401`, dealer ranking/PDF `403` PASS | NOT RUN | PASS (frontend + live smoke) |
-| **T02** | Versioning | Diff panel + clone + legacy `v2` compatibility E2E PASS | Alembic `20261220_0004` PASS | NOT RUN | PASS (local) |
-| **T03** | Evidence | Batch/intent/finalize + `direct_put` unit/UI PASS | 6-photo intent/finalize PASS | NOT RUN | PARTIAL (21st-photo live stress & hosted S3 pending) |
-| **T04** | Scoring | `contracts-b3.test.ts` + E2E `65→85→85→100` PASS | Exact `65.0 → 85.0 → 85.0 → 100.0` live PASS | NOT RUN | PASS (local) |
-| **T05** | Concurrency | Strong ETag / `412` unit + `AuditorV3Panel` preserve edits PASS | `If-Match` + `Idempotency-Key` enforced live PASS | NOT RUN | PASS (local) |
-| **T06** | Recovery | Retry/outage UI + manual fallback E2E PASS | `worker --once` safe fallback PASS | NOT RUN | PASS (local) |
-| **T07** | Closure | Read-only closed UI E2E PASS | Final task closed audit atomically PASS | NOT RUN | PASS (local) |
-| **T08** | Reporting | PDF toolbar/download E2E PASS | Private `%PDF-` stream + dealer isolation PASS | NOT RUN | PASS (local) |
-| **T09** | Deadlines | Non-IST TZ Playwright test (`responsive-a11y.spec.ts`) PASS | UTC ISO stored & IST displayed | NOT RUN | PASS (local) |
-| **T10** | Live demonstration | Full 3-role stubbed E2E PASS | Full 3-outlet live API+PG18+worker smoke PASS | NOT RUN | PASS (local synthetic; live Gemini & hosted staging NOT RUN) |
+- **Safe Rollback:** Forward Alembic migration `20261224_0005` is purely additive (`accounts.company_id`, `audits.deadline_revision`, `corrective_tasks.deadline_revision`, and `evidence_derivations` provenance columns) and cleanly reversible via `alembic downgrade 20261220_0004`.
+- **Vercel Proxy Body Ceiling (`~4.5 MiB`) vs `10 MiB` Upload Contract:** Local tests pass `10,485,760` bytes through Next.js → FastAPI and reject `10,485,761` bytes. Hosted Vercel serverless functions enforce `~4.5 MiB` payload caps; hosted `10 MiB` uploads require S3-compatible storage with `upload_mode: "direct_put"`.
+- **Hosted Staging (`NOT RUN`):** Provisioned Render API + standalone worker heartbeat, shared durable S3 storage, Vercel/Render cookie/CSRF/Origin/CORS policy, and `health/live` + `health/ready`.
+- **Private Evaluation (`BLOCKED`, `#20` explicitly permitted honest blocker):** Client-authorized labeled dealership evidence, automated face/plate detector calibration, and opt-in live Gemini `b3-v1.0` evaluation (`Batch 4` not started).
 
 ---
 
-## 8. Batch 4 Readiness Note
+## 6. Complete Traceability Matrix (`F01–F16` & `T01–T10`)
 
-Batch 3 UI, proxy hardening, contract parsers, and local verification are complete on `feat/b3-audit-workspaces-release`. Before production rollout or Batch 4 model work, resolve the **Uchit (`#20`)** runtime blockers in Section 4 (`corrections.py:134`, `api/tasks.py:424`, `services/jobs.py:352`, `privacy_pipeline.py:114`, `pdf_reports.py:36`, `schemas/admin.py` checklist revision fields, and S3-compatible presigned `direct_put` staging validation).
+| Key | Area | Unit / Stub | Live Local API / PG | Live Local Browser | Hosted Staging | Private Eval | Status |
+|---|---|---|---|---|---|---|---|
+| **F01** | Accounts & sessions | PASS | PASS (`test_auth_sessions.py`) | PASS | NOT RUN | N/A | PASS (local) |
+| **F02** | Outlets | PASS | PASS (`test_admin_accounts_outlets.py`) | PASS (3 outlets) | NOT RUN | N/A | PASS (local) |
+| **F03** | Rule & reference publishing | PASS | PASS (`test_batch3_checklist_importer.py`) | PASS (54-Q import, resolve 2, ref privacy clear, approve, publish) | NOT RUN | N/A | PASS (local) |
+| **F04** | Assignment & deadlines | PASS | PASS (`deadline_revision` + closed `409`) | PASS | NOT RUN | N/A | PASS (local) |
+| **F05** | Guided evidence & `N/A` | PASS | PASS (`required_count=3` enforced) | PASS (`390 px` mobile) | NOT RUN | N/A | PASS (local) |
+| **F06** | Upload validation | PASS | PASS (`10 MiB` / `+1`, `upload_mode`) | PASS (`+1` reject + JPEG/PNG upload) | NOT RUN (`4.5 MiB` cap) | N/A | PASS (local) |
+| **F07** | Advisory analysis | PASS | PASS (zero raw fallback, ref gate, `b3-v1.0`, retry after clearance) | PASS (offline worker `--once`) | NOT RUN | BLOCKED | PASS (offline local) |
+| **F08** | Comparison & overlays | PASS | PASS (`test_dealership_vision_b3.py`) | PASS (stubbed + live mask panel) | NOT RUN | N/A | PASS (local) |
+| **F09** | Auditor decisions | PASS | PASS (`test_audit_lifecycle_retakes.py`) | PASS | NOT RUN | N/A | PASS (local) |
+| **F10** | Atomic approval | PASS | PASS (mandatory `task_specs`, `eligible_owners`, `412`, `409` idemp) | PASS (stubbed + live) | NOT RUN | N/A | PASS (local) |
+| **F11** | Corrective task & proof | PASS | PASS (prior-proof reuse blocked) | PASS (proof + reject + fresh replacement) | NOT RUN | N/A | PASS (local) |
+| **F12** | Re-verification | PASS | PASS (`ADMIN -> 403`, `65→85→85→100`) | PASS (`65→85→85→100`, admin zero buttons) | NOT RUN | N/A | PASS (local) |
+| **F13** | Notifications | PASS | PASS (tenant isolation, `deadline_revision`, worker sweep) | PASS (worker emitted `2` alerts shown in `/notifications`) | NOT RUN | N/A | PASS (local) |
+| **F14** | Analytics | PASS | PASS (`original_score` ranking, ties, sim `422`/`409`) | PASS (`100.0 #1`, dealer no rankings, own sim, `axe` green) | NOT RUN | N/A | PASS (local) |
+| **F15** | PDF snapshots | PASS | PASS (Unicode, no raw thumb, `1038.7 ms`) | PASS (`%PDF-`, `private, no-store`, `nosniff`, checksum retained) | NOT RUN | N/A | PASS (local) |
+| **F16** | History & provenance | PASS | PASS (dealer redaction, `N/A` streak reset, clearance provenance) | PASS | NOT RUN | N/A | PASS (local) |
+| **T01** | Permissions | PASS | PASS (admin proof `403`, evidence privacy `403`, dealer sim `200`/`409`) | PASS | NOT RUN | N/A | PASS (local) |
+| **T02** | Versioning | PASS | PASS (`20261215_0003 -> 20261224_0005` + `alembic check` + restore) | PASS (54-Q immutable publish) | NOT RUN | N/A | PASS (local) |
+| **T03** | Evidence | PASS | PASS (`required_count=3`, multi-batch) | PASS (`+1` reject + JPEG/PNG proof) | NOT RUN | BLOCKED | PASS (local) |
+| **T04** | Scoring | PASS | PASS (`[20,20,15,15,15,15]`, `76.5`, `89.96`, `T=0`) | PASS (`65→85→85→100`) | NOT RUN | N/A | PASS (local) |
+| **T05** | Concurrency | PASS | PASS (`412` races + `409` stale proof + `task_specs` idemp) | PASS | NOT RUN | N/A | PASS (local) |
+| **T06** | Recovery | PASS | PASS (`test_analysis_jobs_worker.py`, `restore_drill.py`) | PASS (worker `--once` pre & post) | NOT RUN | N/A | PASS (local) |
+| **T07** | Closure | PASS | PASS (closed immutability & deadline `409`) | PASS (`aud_live_6rule` closed once) | NOT RUN | N/A | PASS (local) |
+| **T08** | Reporting | PASS | PASS (6-image PDF `1038.7 ms`, dealer `403`) | PASS (`%PDF-` + retained SHA-256) | NOT RUN | N/A | PASS (local) |
+| **T09** | Deadlines | PASS | PASS (IST half-open bounds + `deadline_revision` sweep) | PASS (non-IST TZ `America/New_York`) | NOT RUN | N/A | PASS (local) |
+| **T10** | Live demonstration | PASS | PASS (`perf_check_final.py` `p95=473.5 ms`) | PASS (`run_live_b3_demo.py`, `2 passed (53.3s)` unseeded Journeys A & B) | NOT RUN | BLOCKED | PASS (local) |
+
+---
+
+## 7. Issue Closure Readiness (`#19`, `#20`, `#21`)
+
+- **`#19` (Web & Release):** Local acceptance criteria met (`53` unit, `12` stubbed E2E, `2` unseeded live browser Journeys A & B with `axe-core`, real HTTP `412`, `360/390/768/1366/1920 px`, honest hosted/private separation).
+- **`#20` (Backend, Data, Scoring, PDFs & Ops):** All local criteria met (`342/342` pytest offline, `20261215_0003 -> 20261224_0005`, restore drill, perf benchmark, mandatory `task_specs`, `DEALER`-only task ownership + `reassign-owner` recovery, privacy clearance + reference gate, tenant-isolated worker overdue sweep). Private dealership evaluation baseline honestly documented as `BLOCKED` (explicitly permitted by `#20`).
+- **`#21` (Vision Adapter):** All offline vision criteria met (`contracts.py` isolated import including `ProposedFindingV2`, `b2-v1.0` preserved identically, `b3-v1.0` 5 groups + 11 scenarios + correction before/after + manual-only/missing-ref zero calls + typed retries).

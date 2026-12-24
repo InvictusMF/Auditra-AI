@@ -169,7 +169,7 @@ export function AuditReportsPanel({
       aria-label="Immutable PDF compliance reports"
       className="space-y-4 rounded-lg border border-slate-200 bg-white p-4 shadow-xs"
     >
-      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+      <div className="flex flex-col gap-3">
         <div className="flex items-center gap-2">
           <FilePdf size={18} weight="bold" className="shrink-0 text-slate-600" aria-hidden="true" />
           <div>

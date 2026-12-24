@@ -23,6 +23,8 @@ _DEFAULT_IDEMPOTENCY_TTL = timedelta(days=7)
 
 def resolve_caller_company_id(session: Session, account: Account) -> str:
     """Resolve authoritative tenant company_id for an Account."""
+    if getattr(account, "company_id", None):
+        return str(account.company_id)
     if account.role == "DEALER":
         cid = session.execute(
             select(Outlet.company_id).where(Outlet.assigned_dealer_user_id == account.user_id).limit(1)

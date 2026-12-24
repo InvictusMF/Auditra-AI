@@ -54,6 +54,12 @@ class Account(Base):
         index=True,
     )
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("companies.company_id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

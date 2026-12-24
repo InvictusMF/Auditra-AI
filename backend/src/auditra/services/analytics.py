@@ -211,30 +211,37 @@ def analytics_rankings(session: Session, **filters: Any) -> dict[str, Any]:
     for b, a, o in rows:
         latest_by_outlet[o.outlet_id] = (b, a, o)
 
-    scored: list[tuple[Fraction, str, AuditBaseline, Outlet]] = []
-    region_scores: dict[str, list[Fraction]] = {}
+    scored: list[tuple[Fraction, Fraction, str, AuditBaseline, Outlet]] = []
+    region_orig_scores: dict[str, list[Fraction]] = {}
+    region_curr_scores: dict[str, list[Fraction]] = {}
     for oid, (b, _a, o) in latest_by_outlet.items():
-        _orig, curr, _ = _baseline_current_score_frac(session, b)
-        scored.append((curr, o.code, b, o))
+        orig, curr, _ = _baseline_current_score_frac(session, b)
+        scored.append((orig, curr, o.code, b, o))
         reg = o.region or "Unassigned"
-        region_scores.setdefault(reg, []).append(curr)
+        region_orig_scores.setdefault(reg, []).append(orig)
+        region_curr_scores.setdefault(reg, []).append(curr)
 
-    # Sort descending by exact rational current score, then ascending outlet code
-    scored.sort(key=lambda item: (-item[0], item[1]))
+    # Sort descending by exact rational immutable ORIGINAL score, then ascending outlet code
+    scored.sort(key=lambda item: (-item[0], item[2]))
 
-    regional_avg_map = {
+    regional_avg_orig_map = {
         reg: format_fraction_pct_round_half_up(sum(vals, Fraction(0, 1)) / len(vals))
-        for reg, vals in sorted(region_scores.items())
+        for reg, vals in sorted(region_orig_scores.items())
+    }
+    regional_avg_curr_map = {
+        reg: format_fraction_pct_round_half_up(sum(vals, Fraction(0, 1)) / len(vals))
+        for reg, vals in sorted(region_curr_scores.items())
     }
 
     rankings: list[dict[str, Any]] = []
     prev_score: Fraction | None = None
     current_rank = 0
-    for idx, (curr, code, b, o) in enumerate(scored, start=1):
-        if prev_score is None or curr != prev_score:
+    for idx, (orig, curr, code, b, o) in enumerate(scored, start=1):
+        if prev_score is None or orig != prev_score:
             current_rank = idx
-            prev_score = curr
+            prev_score = orig
         reg = o.region or "Unassigned"
+        approved_utc = b.approved_at.replace(tzinfo=timezone.utc) if b.approved_at.tzinfo is None else b.approved_at
         rankings.append(
             {
                 "rank": current_rank,
@@ -243,12 +250,19 @@ def analytics_rankings(session: Session, **filters: Any) -> dict[str, Any]:
                 "outlet_name": o.name,
                 "region": o.region,
                 "audit_id": b.audit_id,
+                "approved_at": approved_utc.isoformat().replace("+00:00", "Z"),
                 "original_score": b.original_score_display,
                 "current_score": format_fraction_pct_round_half_up(curr),
-                "regional_average_current_score": regional_avg_map.get(reg),
+                "regional_average_original_score": regional_avg_orig_map.get(reg),
+                "regional_average_current_score": regional_avg_curr_map.get(reg),
+                "ranking_basis": "original_score",
             }
         )
-    return {"rankings": rankings, "regional_averages": regional_avg_map}
+    return {
+        "rankings": rankings,
+        "regional_averages": regional_avg_orig_map,
+        "regional_averages_current": regional_avg_curr_map,
+    }
 
 
 def analytics_corrective_actions(session: Session, *, company_id: str, outlet_id: str | None = None) -> dict[str, Any]:

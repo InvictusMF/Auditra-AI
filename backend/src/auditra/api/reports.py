@@ -89,6 +89,24 @@ def list_audit_reports(
     return [_to_report_dto(r) for r in rows]
 
 
+@reports_router.get("/reports/{report_id}", response_model=ReportSnapshotDto)
+def get_report_detail(
+    report_id: str,
+    auth: AuthenticatedContext = Depends(get_authenticated_context),
+    session: Session = Depends(get_db_session),
+) -> ReportSnapshotDto:
+    """Retrieve a single report snapshot metadata record with audience isolation."""
+    report = session.get(ReportSnapshot, report_id)
+    if report is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Report not found.")
+    authorize_audit_read(
+        session, audit_id=report.audit_id, user_id=auth.account.user_id, user_role=auth.account.role
+    )
+    if auth.account.role == "DEALER" and report.audience != "dealer":
+        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Dealers cannot access internal audience reports.")
+    return _to_report_dto(report)
+
+
 @reports_router.post("/reports/{report_id}/retry", response_model=ReportSnapshotDto)
 def retry_failed_report(
     report_id: str,

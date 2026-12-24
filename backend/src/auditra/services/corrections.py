@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from uuid import uuid4
 
 from fastapi import status
@@ -40,6 +41,7 @@ from auditra.schemas.batch3 import (
     SupersedeAuditRequest,
     SupersedeAuditResponseDto,
     TaskDecisionReceiptDto,
+    TaskOwnerOptionDto,
 )
 from auditra.services.audit_lifecycle import record_audit_event, transition_audit_status
 from auditra.services.notifications import emit_notification
@@ -99,6 +101,40 @@ def compute_current_audit_score(session: Session, audit_id: str) -> RationalScor
     return compute_rational_score(tuples) if tuples else compute_rational_score([])
 
 
+def resolve_eligible_task_dealer(
+    session: Session,
+    *,
+    audit: Audit,
+    fresh: bool = False,
+):
+    """Return the ONLY eligible corrective task owner for an audit's outlet.
+
+    Enforces: active DEALER currently assigned to `audit.outlet` within `audit.company_id`,
+    distinct from `audit.assigned_auditor_user_id`. Never returns AUDITOR, ADMIN, inactive
+    accounts, prior assignees, or cross-company users.
+    """
+    from auditra.models import Account, Outlet
+
+    outlet_stmt = select(Outlet).where(Outlet.outlet_id == audit.outlet_id)
+    if fresh:
+        outlet_stmt = outlet_stmt.execution_options(populate_existing=True)
+    outlet = session.execute(outlet_stmt).scalar_one_or_none()
+    if outlet is None or outlet.company_id != audit.company_id:
+        return None
+    dealer_id = outlet.assigned_dealer_user_id
+    if not dealer_id or dealer_id == audit.assigned_auditor_user_id:
+        return None
+    acct_stmt = select(Account).where(Account.user_id == dealer_id)
+    if fresh:
+        acct_stmt = acct_stmt.execution_options(populate_existing=True)
+    acct = session.execute(acct_stmt).scalar_one_or_none()
+    if acct is None or acct.status != "active" or acct.role != "DEALER":
+        return None
+    if acct.company_id is not None and acct.company_id != audit.company_id:
+        return None
+    return acct
+
+
 def build_approval_preview(session: Session, *, audit: Audit) -> ApprovalPreviewDto:
     """Compute non-mutating baseline score & task preview prior to approval."""
     decs = _load_current_decisions(session, audit.audit_id)
@@ -133,16 +169,23 @@ def build_approval_preview(session: Session, *, audit: Audit) -> ApprovalPreview
     score_tuples: list[tuple[int, str, bool]] = []
     items_out: list[ApprovalPreviewItemDto] = []
     failed_count = 0
+    pending_weight = 0
+    decided_weight = 0
+    exempt_weight = 0
     for ar in sorted(audit.audit_rules, key=lambda r: (r.display_order_snapshot, r.rule_id)):
         dec = decs.get(ar.rule_id)
         outcome = dec.final_outcome if dec and dec.final_outcome in _TERMINAL_OUTCOMES else None
         if outcome is None:
             blocking.append(f"Rule '{ar.rule_id}' lacks a terminal human outcome.")
-            score_tuples.append((ar.weight_snapshot, "pass", False))
+            pending_weight += ar.weight_snapshot
         else:
             score_tuples.append((ar.weight_snapshot, outcome, False))
-            if outcome == "fail":
-                failed_count += 1
+            if outcome == "not_applicable":
+                exempt_weight += ar.weight_snapshot
+            else:
+                decided_weight += ar.weight_snapshot
+                if outcome == "fail":
+                    failed_count += 1
         repeat_flag = (
             outcome == "fail"
             and bool(ar.rule_fingerprint)
@@ -160,9 +203,55 @@ def build_approval_preview(session: Session, *, audit: Audit) -> ApprovalPreview
             )
         )
 
-    score = compute_rational_score(score_tuples)
-    if not blocking and score.is_unscorable:
-        blocking.append("Total scorable weight T=0 (all rules N/A); audit must be superseded.")
+    if pending_weight > 0:
+        from fractions import Fraction
+        from auditra.services.scoring import format_fraction_pct_round_half_up
+
+        total_scorable = decided_weight + pending_weight
+        cov_display = (
+            format_fraction_pct_round_half_up(Fraction(100 * decided_weight, total_scorable))
+            if total_scorable > 0
+            else None
+        )
+        score = RationalScoreDto(
+            total_scorable_weight_t=total_scorable,
+            exempt_weight=exempt_weight,
+            passed_weight_p=sum(w for w, o, _ in score_tuples if o == "pass"),
+            failed_weight_f=sum(w for w, o, _ in score_tuples if o == "fail"),
+            verified_weight_v=0,
+            coverage_numerator=100 * decided_weight,
+            coverage_score_display=cov_display,
+            original_score_num=0,
+            original_score_den=max(1, total_scorable),
+            original_score_display=None,
+            original_grade=None,
+            current_score_num=0,
+            current_score_den=max(1, total_scorable),
+            current_score_display=None,
+            current_grade=None,
+            is_unscorable=(total_scorable == 0),
+        )
+    else:
+        score = compute_rational_score(score_tuples)
+        if not blocking and score.is_unscorable:
+            blocking.append("Total scorable weight T=0 (all rules N/A); audit must be superseded.")
+
+    eligible_dealer = resolve_eligible_task_dealer(session, audit=audit, fresh=True)
+    eligible_owners: list[TaskOwnerOptionDto] = (
+        [
+            TaskOwnerOptionDto(
+                user_id=eligible_dealer.user_id,
+                full_name=eligible_dealer.full_name,
+                role="DEALER",
+            )
+        ]
+        if eligible_dealer is not None
+        else []
+    )
+    if failed_count > 0 and eligible_dealer is None:
+        blocking.append(
+            "No active DEALER is currently assigned to this outlet. Assign or activate an outlet dealer before approving failed rules."
+        )
 
     return ApprovalPreviewDto(
         audit_id=audit.audit_id,
@@ -173,6 +262,8 @@ def build_approval_preview(session: Session, *, audit: Audit) -> ApprovalPreview
         score_preview=score,
         will_open_correction=(failed_count > 0),
         open_task_count=failed_count,
+        pending_weight=pending_weight,
+        eligible_owners=eligible_owners,
         items=items_out,
     )
 
@@ -184,6 +275,7 @@ def execute_v3_baseline_approval(
     actor_user_id: str,
     actor_role: str,
     summary_note: str | None,
+    task_specs: list[Any] | None = None,
     now: datetime | None = None,
 ) -> BaselineApprovalReceiptDto:
     """Freeze immutable AuditBaseline, create CorrectiveTasks for failed rules, update streaks, and transition status."""
@@ -279,9 +371,56 @@ def execute_v3_baseline_approval(
     session.add(baseline)
     session.flush()
 
-    dealer_owner_id = audit.outlet.assigned_dealer_user_id or actor_user_id
+    failed_rule_ids = {
+        ar.rule_id for ar in ordered_rules if str(decs[ar.rule_id].final_outcome) == "fail"
+    }
+    specs_by_rule: dict[str, Any] = {}
+    eligible_dealer = resolve_eligible_task_dealer(session, audit=audit, fresh=True)
+    if failed_rule_ids and eligible_dealer is None:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            "No active DEALER is currently assigned to this outlet. Assign or activate an outlet dealer before approving failed rules.",
+        )
+    if failed_rule_ids and task_specs is None:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            f"Explicit task_specs are required for every confirmed failed rule ({', '.join(sorted(failed_rule_ids))}).",
+        )
+    if task_specs is not None:
+        for sp in task_specs:
+            rid = sp.rule_id.strip()
+            if rid in specs_by_rule:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Duplicate task_spec for rule '{rid}'.")
+            if rid not in failed_rule_ids:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Unexpected task_spec for non-failing rule '{rid}'.")
+            requested_owner = sp.owner_user_id.strip()
+            if eligible_dealer is None or requested_owner != eligible_dealer.user_id:
+                raise ApiError(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "VALIDATION_ERROR",
+                    "Task owner must be the active DEALER currently assigned to this outlet within the same company.",
+                )
+            instr = sp.instruction.strip()
+            preq = sp.proof_requirement.strip()
+            if len(instr) < 3 or len(preq) < 3:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Task instruction and proof_requirement for '{rid}' cannot be blank.")
+            if sp.due_at.tzinfo is None or sp.due_at.utcoffset() is None:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Task due_at for '{rid}' must include an explicit timezone.")
+            due_utc = sp.due_at.astimezone(timezone.utc)
+            if due_utc <= ts:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Task due_at for '{rid}' must be in the future.")
+            specs_by_rule[rid] = sp
+        missing_specs = failed_rule_ids - set(specs_by_rule)
+        if missing_specs:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "VALIDATION_ERROR",
+                f"Missing task_specs for failed rule(s): {', '.join(sorted(missing_specs))}.",
+            )
+
     task_ids: list[str] = []
-    default_task_due = ts + timedelta(days=7)
 
     for ar in ordered_rules:
         dec = decs[ar.rule_id]
@@ -309,7 +448,7 @@ def execute_v3_baseline_approval(
                 streak.last_audit_id = audit.audit_id
                 streak.last_baseline_id = baseline_id
                 streak.updated_at = ts
-        elif outcome == "pass" and streak is not None:
+        elif outcome in {"pass", "not_applicable"} and streak is not None:
             streak.consecutive_fail_count = 0
             streak.last_audit_id = audit.audit_id
             streak.last_baseline_id = baseline_id
@@ -331,7 +470,12 @@ def execute_v3_baseline_approval(
 
         if outcome == "fail":
             task_id = f"tsk_{uuid4().hex[:16]}"
-            instruction = (dec.reason or "").strip() or f"Remediate non-compliance for '{ar.title_snapshot}'."
+            spec = specs_by_rule[ar.rule_id]
+            instruction = spec.instruction.strip()
+            proof_req = spec.proof_requirement.strip()
+            task_owner = spec.owner_user_id.strip()
+            task_sev = spec.severity
+            task_due = spec.due_at.astimezone(timezone.utc)
             session.add(
                 CorrectiveTask(
                     task_id=task_id,
@@ -340,15 +484,15 @@ def execute_v3_baseline_approval(
                     company_id=audit.company_id,
                     outlet_id=audit.outlet_id,
                     rule_id=ar.rule_id,
-                    owner_user_id=dealer_owner_id,
+                    owner_user_id=task_owner,
                     issued_by=actor_user_id,
                     revision=1,
                     status="open",
                     weight_snapshot=ar.weight_snapshot,
-                    severity=ar.severity_snapshot,
+                    severity=task_sev,
                     instruction=instruction,
-                    proof_requirement=f"Upload fresh corrective photograph(s) showing: {ar.required_view_snapshot}",
-                    due_at=default_task_due,
+                    proof_requirement=proof_req,
+                    due_at=task_due,
                     verified_credit_granted=False,
                     created_at=ts,
                 )
@@ -553,14 +697,30 @@ def simulate_audit_score(
     *,
     audit: Audit,
     payload: SimulateScoreRequest,
+    require_baseline: bool = False,
 ) -> SimulateScoreResponseDto:
     """Pure read-only rational score simulator with zero persistent side effects."""
     baseline = session.execute(
         select(AuditBaseline).where(AuditBaseline.audit_id == audit.audit_id)
     ).scalar_one_or_none()
+    if baseline is None and require_baseline:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "BASELINE_REQUIRED",
+            "Score simulation is available only after baseline approval.",
+        )
+
+    raw_task_ids = list(payload.mark_task_ids_verified)
+    if len(raw_task_ids) != len(set(raw_task_ids)):
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            "Duplicate task IDs are not permitted in mark_task_ids_verified.",
+        )
+
     decs = _load_current_decisions(session, audit.audit_id)
     overrides = {o.rule_id: o.simulated_outcome for o in payload.overrides}
-    sim_verified_task_ids = set(payload.mark_task_ids_verified)
+    sim_verified_task_ids = set(raw_task_ids)
 
     if baseline is not None:
         items = (
@@ -570,12 +730,30 @@ def simulate_audit_score(
             .scalars()
             .all()
         )
-        tasks_by_rule = {
-            t.rule_id: t
-            for t in session.execute(
+        all_tasks = (
+            session.execute(
                 select(CorrectiveTask).where(CorrectiveTask.audit_id == audit.audit_id)
-            ).scalars()
-        }
+            )
+            .scalars()
+            .all()
+        )
+        tasks_by_id = {t.task_id: t for t in all_tasks}
+        for tid in sim_verified_task_ids:
+            tk = tasks_by_id.get(tid)
+            if tk is None:
+                raise ApiError(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "FOREIGN_TASK_NOT_ALLOWED",
+                    f"Task '{tid}' does not belong to audit '{audit.audit_id}'.",
+                )
+            if tk.status == "resolved" or tk.verified_credit_granted:
+                raise ApiError(
+                    status.HTTP_409_CONFLICT,
+                    "TASK_ALREADY_RESOLVED",
+                    f"Task '{tid}' is already resolved.",
+                )
+
+        tasks_by_rule = {t.rule_id: t for t in all_tasks}
         base_tuples = []
         sim_tuples = []
         for it in items:
@@ -591,13 +769,22 @@ def simulate_audit_score(
             simulated_score=compute_rational_score(sim_tuples),
         )
 
+    if sim_verified_task_ids:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "FOREIGN_TASK_NOT_ALLOWED",
+            "No baseline corrective tasks exist for this audit yet.",
+        )
+
     base_tuples = []
     sim_tuples = []
     for ar in audit.audit_rules:
         d = decs.get(ar.rule_id)
-        cur_outcome = d.final_outcome if d and d.final_outcome in _TERMINAL_OUTCOMES else "pass"
-        base_tuples.append((ar.weight_snapshot, str(cur_outcome), False))
-        sim_tuples.append((ar.weight_snapshot, overrides.get(ar.rule_id, str(cur_outcome)), False))
+        if d is None or d.final_outcome not in _TERMINAL_OUTCOMES:
+            continue
+        cur_outcome = str(d.final_outcome)
+        base_tuples.append((ar.weight_snapshot, cur_outcome, False))
+        sim_tuples.append((ar.weight_snapshot, overrides.get(ar.rule_id, cur_outcome), False))
 
     return SimulateScoreResponseDto(
         audit_id=audit.audit_id,
@@ -626,6 +813,16 @@ def build_task_dto(session: Session, task: CorrectiveTask) -> CorrectiveTaskDto:
         .scalars()
         .all()
     )
+    audit_row = session.get(Audit, task.audit_id)
+    eligible_dealer = (
+        resolve_eligible_task_dealer(session, audit=audit_row, fresh=True)
+        if audit_row is not None
+        else None
+    )
+    owner_eligible = (
+        task.status == "resolved"
+        or (eligible_dealer is not None and task.owner_user_id == eligible_dealer.user_id)
+    )
     return CorrectiveTaskDto(
         task_id=task.task_id,
         audit_id=task.audit_id,
@@ -645,6 +842,9 @@ def build_task_dto(session: Session, task: CorrectiveTask) -> CorrectiveTaskDto:
         resolved_by=task.resolved_by,
         resolved_at=task.resolved_at,
         created_at=task.created_at,
+        owner_eligible=owner_eligible,
+        eligible_dealer_user_id=eligible_dealer.user_id if eligible_dealer else None,
+        eligible_dealer_name=eligible_dealer.full_name if eligible_dealer else None,
         proof_attempts=[
             ProofAttemptDto(
                 proof_id=a.proof_id,
@@ -716,6 +916,28 @@ def submit_task_proof_attempt(
             "INVALID_PROOF_EVIDENCE",
             "Original submission evidence cannot be submitted as corrective proof; upload fresh proof photos.",
             details={"invalid_evidence_ids": non_proof},
+        )
+    # Prevent reusing evidence IDs already submitted on any prior proof attempt for this task.
+    prior_attempts = (
+        session.execute(
+            select(CorrectionProofAttempt.evidence_ids).where(
+                CorrectionProofAttempt.task_id == task.task_id
+            )
+        )
+        .scalars()
+        .all()
+    )
+    prior_eids: set[str] = set()
+    for p_list in prior_attempts:
+        if isinstance(p_list, list):
+            prior_eids.update(str(x) for x in p_list if x)
+    reused_prior = [eid for eid in unique_eids if eid in prior_eids]
+    if reused_prior:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "INVALID_PROOF_EVIDENCE",
+            "Previously submitted or rejected proof evidence cannot be reused; upload fresh proof photo(s).",
+            details={"reused_evidence_ids": reused_prior},
         )
 
     max_attempt = (

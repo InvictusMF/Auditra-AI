@@ -19,6 +19,7 @@ import {
   parseChecklistVersionDiff,
   parseCorrectiveTaskList,
   parseNotificationsList,
+  parsePrivacyClearanceStatus,
   parseReportSnapshot,
   parseReportSnapshotList,
   parseReuseCandidate,
@@ -611,5 +612,80 @@ describe("Batch 3 strict runtime contracts & canonical examples", () => {
       true,
     );
     assert.match(getPrivacyDispositionLabel("blocked_consent_withdrawn"), /withdrawn/i);
+  });
+
+  it("parses eligible_owners on approval preview and privacy clearance status DTOs", () => {
+    const preview = parseApprovalPreview({
+      audit_id: "aud_owners_1",
+      lifecycle_version: "v3",
+      revision: 3,
+      ready_for_approval: true,
+      blocking_reasons: [],
+      score_preview: {
+        total_scorable_weight_t: 20,
+        exempt_weight: 0,
+        passed_weight_p: 0,
+        failed_weight_f: 20,
+        verified_weight_v: 0,
+        coverage_numerator: 2000,
+        coverage_score_display: "100.0",
+        original_score_num: 0,
+        original_score_den: 20,
+        original_score_display: "0.0",
+        original_grade: "Poor",
+        current_score_num: 0,
+        current_score_den: 20,
+        current_score_display: "0.0",
+        current_grade: "Poor",
+        is_unscorable: false,
+      },
+      will_open_correction: true,
+      open_task_count: 1,
+      pending_weight: 0,
+      eligible_owners: [
+        { user_id: "usr_dlr_1", full_name: "Dealer One", role: "DEALER" },
+        { user_id: "usr_aud_1", full_name: "Auditor One", role: "AUDITOR" },
+        { user_id: "usr_adm_1", full_name: "Admin One", role: "ADMIN" },
+      ],
+      items: [
+        {
+          rule_id: "r_1",
+          title: "Fascia",
+          weight: 20,
+          severity: "critical",
+          final_outcome: "fail",
+          evidence_ready: true,
+          is_repeat_failure: false,
+        },
+      ],
+    });
+    assert.ok(preview);
+    // Negative assertion: AUDITOR and ADMIN entries must be rejected fail-closed!
+    assert.equal(preview.eligible_owners.length, 1);
+    assert.equal(preview.eligible_owners[0]?.user_id, "usr_dlr_1");
+    assert.equal(preview.eligible_owners[0]?.role, "DEALER");
+
+    const priv = parsePrivacyClearanceStatus({
+      asset_type: "evidence",
+      asset_id: "ev_1",
+      audit_id: "aud_owners_1",
+      media_url: "/api/v1/evidence/ev_1/file",
+      consent_status: "granted",
+      privacy_disposition: "cleared",
+      clearance_decision: "clear_with_masks",
+      clearance_note: "Masked plate",
+      cleared_by_user_id: "usr_aud_1",
+      reviewer_role: "AUDITOR",
+      source_sha256_hex: "a".repeat(64),
+      derived_sha256_hex: "b".repeat(64),
+      exif_orientation: 1,
+      width: 640,
+      height: 480,
+      masked_regions: [{ x_min: 0.1, y_min: 0.1, x_max: 0.5, y_max: 0.5, reason: "plate" }],
+      created_at: "2026-12-24T08:00:00Z",
+    });
+    assert.ok(priv);
+    assert.equal(priv.privacy_disposition, "cleared");
+    assert.equal(priv.masked_regions.length, 1);
   });
 });

@@ -27,7 +27,11 @@ from auditra.models import (
     Submission,
     SubmissionEvidence,
 )
-from auditra.services.privacy_pipeline import resolve_job_privacy_disposition
+from auditra.services.privacy_pipeline import (
+    resolve_job_privacy_disposition,
+    verify_and_load_cleared_derivation,
+    verify_and_load_cleared_reference_derivation,
+)
 from auditra.services.storage import StorageBackend, StorageError
 from auditra.services.vision_boundary import (
     MultiRuleJobAnalyzerProtocol,
@@ -250,6 +254,38 @@ def _upsert_terminal_finding(
     session.add(finding)
 
 
+def resolve_prompt_version_for_job(
+    *,
+    lifecycle_version: str,
+    job_purpose: str,
+    configured_version: str,
+    enforce_configured: bool = False,
+) -> str:
+    """Resolve and freeze prompt version per lifecycle/job purpose.
+
+    - Legacy v2 `initial_review` keeps `b2-v1.0` byte-for-byte intact.
+    - v3 jobs and all `retake_review` / `correction_comparison` jobs use `b3-v1.0` (or compatible b3-*).
+    """
+    cfg = (configured_version or "b2-v1.0").strip()
+    if enforce_configured and job_purpose == "correction_comparison" and cfg.startswith("b2-"):
+        raise ValueError(
+            f"Prompt version '{cfg}' is incompatible with job_purpose '{job_purpose}'."
+        )
+    if lifecycle_version == "v3" or job_purpose in {"retake_review", "correction_comparison"}:
+        if cfg.startswith("b3-"):
+            return cfg
+        return "b3-v1.0"
+    return cfg
+
+
+class _JobPrivacyBlockedError(Exception):
+    """Raised before provider dispatch when privacy/masking clearance is not met."""
+
+    def __init__(self, disposition: str) -> None:
+        super().__init__(disposition)
+        self.disposition = disposition
+
+
 class _JobPreparationError(Exception):
     """Classified failure raised while assembling authorized job inputs."""
 
@@ -351,14 +387,23 @@ def _build_job_input(
                 "invalid_image",
                 f"Unsupported evidence media type: {ev.media_type}.",
             )
-        raw_bytes = storage.get_bytes(ev.storage_key, expected_sha256=ev.sha256_hex)
-        if len(raw_bytes) != ev.byte_size:
-            raise StorageError("Stored evidence byte size mismatch.")
-        dispatch_bytes = raw_bytes
-        dispatch_media: AllowedMediaType = ev.media_type  # type: ignore[assignment]
-        if is_v3 and ev.derived_privacy_key and storage.exists(ev.derived_privacy_key):
-            dispatch_bytes = storage.get_bytes(ev.derived_privacy_key)
-            dispatch_media = "image/jpeg"
+        if is_v3:
+            # Zero raw-image dispatch fallback: ONLY verified, EXIF-stripped, cleared derivations may leave.
+            disp, derived_bytes = verify_and_load_cleared_derivation(
+                session,
+                evidence_id=ev.evidence_id,
+                storage=storage,
+            )
+            if disp != "cleared" or derived_bytes is None:
+                raise _JobPrivacyBlockedError(disp)
+            dispatch_bytes = derived_bytes
+            dispatch_media: AllowedMediaType = "image/jpeg"
+        else:
+            raw_bytes = storage.get_bytes(ev.storage_key, expected_sha256=ev.sha256_hex)
+            if len(raw_bytes) != ev.byte_size:
+                raise StorageError("Stored evidence byte size mismatch.")
+            dispatch_bytes = raw_bytes
+            dispatch_media = ev.media_type  # type: ignore[assignment]
         evidence_inputs.append(
             EvidenceInput(
                 evidence_id=ev.evidence_id,
@@ -388,13 +433,27 @@ def _build_job_input(
                 "invalid_image",
                 "Unsupported reference image media type.",
             )
-        ref_bytes = storage.get_bytes(ref_row.storage_key, expected_sha256=ref_row.sha256_hex)
-        if len(ref_bytes) != ref_row.byte_size:
-            raise StorageError("Stored reference image byte size mismatch.")
+        if is_v3:
+            # Require verified, EXIF-stripped, explicitly cleared reference derivation before dispatch.
+            ref_disp, clean_ref_bytes = verify_and_load_cleared_reference_derivation(
+                session,
+                reference_image=ref_row,
+                storage=storage,
+            )
+            if ref_disp != "cleared" or clean_ref_bytes is None:
+                raise _JobPrivacyBlockedError(ref_disp)
+            ref_bytes = clean_ref_bytes
+            ref_media: AllowedMediaType = "image/jpeg"
+        else:
+            raw_ref_bytes = storage.get_bytes(ref_row.storage_key, expected_sha256=ref_row.sha256_hex)
+            if len(raw_ref_bytes) != ref_row.byte_size:
+                raise StorageError("Stored reference image byte size mismatch.")
+            ref_bytes = raw_ref_bytes
+            ref_media = ref_row.media_type  # type: ignore[assignment]
         ref_input = ReferenceImageInput(
             reference_image_id=ref_row.reference_image_id,
             image_bytes=ref_bytes,
-            media_type=ref_row.media_type,  # type: ignore[arg-type]
+            media_type=ref_media,  # type: ignore[arg-type]
         )
     elif audit_rule.reference_image_required_snapshot:
         raise _JobPreparationError(
@@ -423,15 +482,37 @@ def _build_job_input(
         if "original_evidence_items" in getattr(AnalysisJobInput, "model_fields", {}):
             orig_inputs: list[EvidenceInput] = []
             for oev in orig_ev_rows:
-                raw_o = storage.get_bytes(oev.storage_key, expected_sha256=oev.sha256_hex)
-                orig_inputs.append(
-                    EvidenceInput(
+                if is_v3:
+                    disp_o, derived_o = verify_and_load_cleared_derivation(
+                        session,
                         evidence_id=oev.evidence_id,
-                        image_bytes=raw_o,
-                        media_type=oev.media_type,  # type: ignore[arg-type]
+                        storage=storage,
                     )
-                )
+                    if disp_o != "cleared" or derived_o is None:
+                        raise _JobPrivacyBlockedError(disp_o)
+                    orig_inputs.append(
+                        EvidenceInput(
+                            evidence_id=oev.evidence_id,
+                            image_bytes=derived_o,
+                            media_type="image/jpeg",
+                        )
+                    )
+                else:
+                    raw_o = storage.get_bytes(oev.storage_key, expected_sha256=oev.sha256_hex)
+                    orig_inputs.append(
+                        EvidenceInput(
+                            evidence_id=oev.evidence_id,
+                            image_bytes=raw_o,
+                            media_type=oev.media_type,  # type: ignore[arg-type]
+                        )
+                    )
             extra_kwargs["original_evidence_items"] = orig_inputs
+
+    effective_prompt_version = resolve_prompt_version_for_job(
+        lifecycle_version="v3" if is_v3 else "v2",
+        job_purpose=claimed.job_purpose,
+        configured_version=settings.gemini_prompt_version,
+    )
 
     try:
         job_input = AnalysisJobInput(
@@ -448,7 +529,7 @@ def _build_job_input(
             evidence_items=evidence_inputs,
             reference_image=ref_input,
             reference_image_required=audit_rule.reference_image_required_snapshot,
-            prompt_version=settings.gemini_prompt_version,
+            prompt_version=effective_prompt_version,
             model_name=settings.gemini_model,
             **extra_kwargs,
         )
@@ -638,23 +719,86 @@ def execute_claimed_job(
     priv_disp = "cleared"
     try:
         with session_factory() as read_session:
+            audit_row = read_session.get(Audit, claimed.audit_id)
+            is_v3_or_privacy = (
+                (audit_row is not None and audit_row.lifecycle_version == "v3")
+                or claimed.privacy_disposition is not None
+            )
+            effective_prompt_ver = resolve_prompt_version_for_job(
+                lifecycle_version="v3" if is_v3_or_privacy else "v2",
+                job_purpose=claimed.job_purpose,
+                configured_version=settings.gemini_prompt_version,
+            )
+            # Manual-only rules NEVER invoke external providers or require reference bytes.
+            if is_v3_or_privacy and claimed.verification_mode == "manual_only":
+                return _persist_fenced_result(
+                    session_factory,
+                    claimed=claimed,
+                    status_val=ProcessingStatus.COMPLETED,
+                    outcome=ProposedOutcome.NEEDS_REVIEW,
+                    observation="Manual verification required for manual_only rule.",
+                    evidence_ids=[],
+                    bounding_regions=[],
+                    quality_warnings=[],
+                    model_name=None,
+                    prompt_version=effective_prompt_ver,
+                    provider_finding_id=None,
+                    error_code=None,
+                    retryable=False,
+                    settings=settings,
+                    privacy_disposition=claimed.privacy_disposition,
+                )
+            # Check consent before loading or transforming any image bytes.
+            if is_v3_or_privacy:
+                from auditra.services.privacy_pipeline import get_audit_consent_status
+
+                c_status = get_audit_consent_status(read_session, audit_id=claimed.audit_id)
+                if c_status == "absent":
+                    raise _JobPrivacyBlockedError("blocked_consent_absent")
+                if c_status == "withdrawn":
+                    raise _JobPrivacyBlockedError("blocked_consent_withdrawn")
+
             job_input, authorized_ev_ids, upload_warnings = _build_job_input(
                 read_session,
                 claimed=claimed,
                 storage=storage,
                 settings=settings,
             )
-            audit_row = read_session.get(Audit, claimed.audit_id)
-            is_v3_or_privacy = (
-                (audit_row is not None and audit_row.lifecycle_version == "v3")
-                or claimed.privacy_disposition is not None
-            )
             if is_v3_or_privacy:
+                all_ev_ids = list(authorized_ev_ids)
+                orig_items = getattr(job_input, "original_evidence_items", None) or []
+                for oit in orig_items:
+                    all_ev_ids.append(oit.evidence_id)
                 priv_disp = resolve_job_privacy_disposition(
                     read_session,
                     audit_id=claimed.audit_id,
-                    evidence_ids=authorized_ev_ids,
+                    evidence_ids=all_ev_ids,
+                    storage=storage,
                 )
+    except _JobPrivacyBlockedError as exc:
+        return _persist_fenced_result(
+            session_factory,
+            claimed=claimed,
+            status_val=ProcessingStatus.COMPLETED,
+            outcome=ProposedOutcome.NEEDS_REVIEW,
+            observation=(
+                f"Manual review required: external AI processing blocked by privacy policy ({exc.disposition})."
+            ),
+            evidence_ids=authorized_ev_ids,
+            bounding_regions=[],
+            quality_warnings=upload_warnings,
+            model_name=None,
+            prompt_version=resolve_prompt_version_for_job(
+                lifecycle_version="v3",
+                job_purpose=claimed.job_purpose,
+                configured_version=settings.gemini_prompt_version,
+            ),
+            provider_finding_id=None,
+            error_code=None,
+            retryable=False,
+            settings=settings,
+            privacy_disposition=exc.disposition,
+        )
     except _JobPreparationError as exc:
         logger.warning(
             "Failed to prepare job %s (%s)",

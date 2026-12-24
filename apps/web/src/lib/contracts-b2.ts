@@ -147,6 +147,15 @@ export interface ChecklistRuleDto {
   reference_image_url: string | null;
   display_order: number;
   latest_evidence_id: string | null;
+  verification_mode?: "visual_only" | "mixed" | "manual_only";
+  answer_type_status?: "confirmed" | "needs_human_confirmation";
+  source_question_id?: string | null;
+  stable_key?: string | null;
+  retake_guidance?: string | null;
+  subject_linkage?: string | null;
+  focus_area_id?: string | null;
+  reference_approved_by?: string | null;
+  reference_approved_at?: string | null;
 }
 
 export interface ChecklistVersionDto {
@@ -155,6 +164,9 @@ export interface ChecklistVersionDto {
   title: string;
   description: string | null;
   status: ChecklistStatus;
+  revision?: number;
+  source_kind?: string;
+  source_fingerprint?: string | null;
   published_at: string | null;
   created_by: string | null;
   created_at: string | null;
@@ -735,6 +747,24 @@ export function parseChecklistRule(raw: unknown): ChecklistRuleDto | null {
     reference_image_url: asOptionalString(raw.reference_image_url),
     display_order: displayOrder,
     latest_evidence_id: asOptionalString(raw.latest_evidence_id),
+    verification_mode:
+      raw.verification_mode === "visual_only" ||
+      raw.verification_mode === "mixed" ||
+      raw.verification_mode === "manual_only"
+        ? raw.verification_mode
+        : undefined,
+    answer_type_status:
+      raw.answer_type_status === "confirmed" ||
+      raw.answer_type_status === "needs_human_confirmation"
+        ? raw.answer_type_status
+        : undefined,
+    source_question_id: asOptionalString(raw.source_question_id),
+    stable_key: asOptionalString(raw.stable_key),
+    focus_area_id: asOptionalString(raw.focus_area_id),
+    retake_guidance: asOptionalString(raw.retake_guidance),
+    subject_linkage: asOptionalString(raw.subject_linkage),
+    reference_approved_by: asOptionalString(raw.reference_approved_by),
+    reference_approved_at: asOptionalString(raw.reference_approved_at),
   };
 }
 
@@ -771,6 +801,9 @@ export function parseChecklistVersion(raw: unknown): ChecklistVersionDto | null 
     title,
     description: asOptionalString(raw.description),
     status: raw.status,
+    revision: asPositiveInt(raw.revision) ?? undefined,
+    source_kind: asOptionalString(raw.source_kind) ?? undefined,
+    source_fingerprint: asOptionalString(raw.source_fingerprint),
     published_at: asOptionalString(raw.published_at),
     created_by: asOptionalString(raw.created_by),
     created_at: asOptionalString(raw.created_at),

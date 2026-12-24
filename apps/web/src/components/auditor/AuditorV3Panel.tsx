@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle,
@@ -19,6 +19,7 @@ import {
   GRADE_POLICY_NOTE,
   type ApprovalPreviewDto,
   type BaselineApprovalReceiptDto,
+  type CorrectiveTaskSpecInput,
   type ReuseCandidateDto,
   type ReuseDisposition,
 } from "@/lib/contracts-b3";
@@ -28,16 +29,47 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ErrorAlert } from "@/components/ui/ErrorAlert";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 
+interface TaskSpecDraft {
+  owner_user_id: string;
+  instruction: string;
+  proof_requirement: string;
+  severity: "critical" | "major" | "minor";
+  due_ist_local: string; // YYYY-MM-DDTHH:mm in Asia/Kolkata (+05:30)
+}
+
+function defaultIstPlusDays(days: number): string {
+  const targetUtcMs = Date.now() + days * 24 * 60 * 60 * 1000;
+  const istMs = targetUtcMs + 330 * 60 * 1000;
+  const d = new Date(istMs);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+function istLocalToUtcIso(localVal: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(localVal.trim());
+  if (!match) {
+    return null;
+  }
+  const [, yy, mm, dd, hh, mi] = match;
+  const ms =
+    Date.UTC(Number(yy), Number(mm) - 1, Number(dd), Number(hh), Number(mi)) -
+    330 * 60 * 1000;
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 export function AuditorV3Panel({
   auditId,
   auditStatus,
   auditRevision,
+  externalRefreshKey = 0,
   onApproved,
   onStaleReload,
 }: {
   auditId: string;
   auditStatus: string;
   auditRevision: number;
+  externalRefreshKey?: number;
   onApproved: () => Promise<void>;
   onStaleReload: () => Promise<void>;
 }) {
@@ -49,6 +81,7 @@ export function AuditorV3Panel({
 
   const [approveOpen, setApproveOpen] = useState(false);
   const [summaryNote, setSummaryNote] = useState("");
+  const [taskSpecs, setTaskSpecs] = useState<Record<string, TaskSpecDraft>>({});
   const [approveBusy, setApproveBusy] = useState(false);
   const [approveIdemKey, setApproveIdemKey] = useState(() => createIdempotencyKey("apr"));
   const [receipt, setReceipt] = useState<BaselineApprovalReceiptDto | null>(null);
@@ -88,7 +121,98 @@ export function AuditorV3Panel({
     const controller = new AbortController();
     void loadV3(controller.signal);
     return () => controller.abort();
-  }, [auditRevision, loadV3, refreshKey]);
+  }, [auditRevision, externalRefreshKey, loadV3, refreshKey]);
+
+  const failedItems = useMemo(
+    () => (preview?.items ?? []).filter((it) => it.final_outcome === "fail"),
+    [preview],
+  );
+
+  // Only an active DEALER assigned to this outlet can own corrective tasks.
+  const eligibleDealer = useMemo(
+    () => preview?.eligible_owners.find((o) => o.role === "DEALER") ?? null,
+    [preview],
+  );
+
+  const updateTaskSpec = (ruleId: string, patch: Partial<TaskSpecDraft>) => {
+    setTaskSpecs((prev) => {
+      const existing = prev[ruleId] ?? {
+        owner_user_id: eligibleDealer?.user_id ?? "",
+        instruction: "",
+        proof_requirement: "",
+        severity: "major" as const,
+        due_ist_local: defaultIstPlusDays(7),
+      };
+      return {
+        ...prev,
+        [ruleId]: { ...existing, ...patch },
+      };
+    });
+    setApproveIdemKey(createIdempotencyKey("apr"));
+  };
+
+  const applySuggestedTaskSpecs = () => {
+    const defaultOwner = eligibleDealer?.user_id ?? "";
+    const suggestedDue = defaultIstPlusDays(7);
+    setTaskSpecs((prev) => {
+      const next = { ...prev };
+      for (const item of failedItems) {
+        if (!next[item.rule_id]) {
+          const sev =
+            item.severity === "critical" ||
+            item.severity === "major" ||
+            item.severity === "minor"
+              ? item.severity
+              : "major";
+          next[item.rule_id] = {
+            owner_user_id: defaultOwner,
+            instruction: `Remediate non-compliance for ${item.title}.`,
+            proof_requirement: `Upload fresh daylight proof photograph(s) confirming compliance for ${item.rule_id}.`,
+            severity: sev,
+            due_ist_local: suggestedDue,
+          };
+        }
+      }
+      return next;
+    });
+    setApproveIdemKey(createIdempotencyKey("apr"));
+  };
+
+  const validationErrors = useMemo(() => {
+    const errs: string[] = [];
+    const nowMs = Date.now();
+    if (failedItems.length > 0 && !eligibleDealer) {
+      errs.push(
+        "No active DEALER is currently assigned to this outlet. Assign or activate an outlet dealer before approving failed rules.",
+      );
+      return errs;
+    }
+    for (const item of failedItems) {
+      const sp = taskSpecs[item.rule_id];
+      if (!sp) {
+        errs.push(`Complete task specification for failed rule ${item.rule_id}.`);
+        continue;
+      }
+      if (!sp.owner_user_id.trim()) {
+        errs.push(`Select the active outlet dealer for ${item.rule_id}.`);
+      } else if (eligibleDealer && sp.owner_user_id.trim() !== eligibleDealer.user_id) {
+        errs.push(
+          `Selected owner for ${item.rule_id} is no longer the active outlet dealer (${eligibleDealer.full_name}). Update the owner and reconfirm.`,
+        );
+      }
+      if (sp.instruction.trim().length < 3) {
+        errs.push(`Enter a corrective instruction (min 3 chars) for ${item.rule_id}.`);
+      }
+      if (sp.proof_requirement.trim().length < 3) {
+        errs.push(`Enter a proof requirement (min 3 chars) for ${item.rule_id}.`);
+      }
+      const dueIso = istLocalToUtcIso(sp.due_ist_local);
+      if (!dueIso || Date.parse(dueIso) <= nowMs) {
+        errs.push(`Enter a future IST deadline for ${item.rule_id}.`);
+      }
+    }
+    return errs;
+  }, [eligibleDealer, failedItems, taskSpecs]);
 
   const handleReuseDisposition = async (
     candidateId: string,
@@ -120,12 +244,36 @@ export function AuditorV3Panel({
     if (approveBusy) {
       return;
     }
+    if (failedItems.length > 0 && validationErrors.length > 0) {
+      setError(validationErrors[0]);
+      return;
+    }
+
+    const builtSpecs: CorrectiveTaskSpecInput[] = [];
+    for (const item of failedItems) {
+      const sp = taskSpecs[item.rule_id];
+      const dueIso = sp ? istLocalToUtcIso(sp.due_ist_local) : null;
+      if (!sp || !dueIso) {
+        setError(`Invalid task specification for ${item.rule_id}.`);
+        return;
+      }
+      builtSpecs.push({
+        rule_id: item.rule_id,
+        owner_user_id: sp.owner_user_id.trim(),
+        instruction: sp.instruction.trim(),
+        proof_requirement: sp.proof_requirement.trim(),
+        severity: sp.severity,
+        due_at: dueIso,
+      });
+    }
+
     setApproveBusy(true);
     setError(null);
     setStaleNotice(null);
     const res = await completeReviewV3({
       auditId,
       summaryNote,
+      taskSpecs: builtSpecs,
       ifMatchRevision: previewRev,
       idempotencyKey: approveIdemKey,
     });
@@ -143,9 +291,9 @@ export function AuditorV3Panel({
       return;
     }
     if (res.kind === "http_error" && res.category === "stale_revision") {
-      // Preserve unsent summaryNote edits strictly!
+      // Preserve unsent summaryNote AND every rule's task specification strictly!
       setStaleNotice(
-        "Audit revision changed in another tab or session (HTTP 412). Your summary note edits are preserved — review the refreshed preview and explicitly confirm again.",
+        "Audit revision changed in another tab or session (HTTP 412). Your summary note and all corrective task specifications are preserved — review the refreshed preview and explicitly confirm again.",
       );
       setApproveOpen(false);
       await onStaleReload();
@@ -223,7 +371,12 @@ export function AuditorV3Panel({
               {canReviewOrApprove && (
                 <button
                   type="button"
-                  disabled={!preview.ready_for_approval || preview.has_undecided_items || approveBusy}
+                  disabled={
+                    !preview.ready_for_approval ||
+                    preview.has_undecided_items ||
+                    (failedItems.length > 0 && !eligibleDealer) ||
+                    approveBusy
+                  }
                   onClick={() => {
                     setApproveIdemKey(createIdempotencyKey("apr"));
                     setApproveOpen(true);
@@ -236,7 +389,6 @@ export function AuditorV3Panel({
             </div>
           </div>
 
-          {/* Pending-as-pass guard */}
           {preview.has_undecided_items ? (
             <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
               <p className="flex items-center gap-1.5 font-semibold">
@@ -290,9 +442,143 @@ export function AuditorV3Panel({
             </ul>
           )}
 
-          <p className="text-[11px] text-slate-500">
-            Note: In the merged backend (`complete-review`), corrective task instructions are copied from each failed rule&apos;s decision reason, with a default 7-day SLA. Enter clear remediation instructions when recording Fail decisions above.
-          </p>
+          {/* Mandatory per-failure task specs editor */}
+          {canReviewOrApprove && failedItems.length > 0 && (
+            <div className="space-y-3 rounded-md border border-blue-200 bg-blue-50/40 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-semibold text-slate-900">
+                    Mandatory Corrective Task Specifications ({failedItems.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-600">
+                    Every confirmed failed rule requires an explicit owner, instruction, proof requirement, severity, and future IST deadline. All edits survive HTTP 412 conflicts.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={applySuggestedTaskSpecs}
+                  className="inline-flex min-h-[34px] items-center rounded border border-blue-300 bg-white px-2.5 py-1 font-medium text-blue-800 hover:bg-blue-50"
+                >
+                  Apply Suggested Defaults
+                </button>
+              </div>
+
+              {failedItems.map((item) => {
+                const sp = taskSpecs[item.rule_id] ?? {
+                  owner_user_id: "",
+                  instruction: "",
+                  proof_requirement: "",
+                  severity:
+                    item.severity === "critical" ||
+                    item.severity === "major" ||
+                    item.severity === "minor"
+                      ? item.severity
+                      : "major",
+                  due_ist_local: defaultIstPlusDays(7),
+                };
+                return (
+                  <fieldset
+                    key={item.rule_id}
+                    className="space-y-2 rounded border border-slate-200 bg-white p-3"
+                  >
+                    <legend className="px-1 font-mono text-xs font-semibold text-slate-900">
+                      {item.rule_id} — {item.title} (weight {item.weight})
+                    </legend>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <label className="space-y-1">
+                        <span className="font-medium text-slate-700">Owner (Active Outlet Dealer) *</span>
+                        <select
+                          aria-invalid={
+                            Boolean(sp.owner_user_id) &&
+                            (!eligibleDealer || sp.owner_user_id !== eligibleDealer.user_id)
+                          }
+                          value={sp.owner_user_id}
+                          onChange={(e) =>
+                            updateTaskSpec(item.rule_id, { owner_user_id: e.target.value })
+                          }
+                          className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
+                        >
+                          <option value="">
+                            {eligibleDealer ? "Select active outlet dealer…" : "No active dealer assigned"}
+                          </option>
+                          {sp.owner_user_id &&
+                            (!eligibleDealer || sp.owner_user_id !== eligibleDealer.user_id) && (
+                              <option value={sp.owner_user_id}>
+                                {sp.owner_user_id} (Invalid / stale — change required)
+                              </option>
+                            )}
+                          {eligibleDealer && (
+                            <option value={eligibleDealer.user_id}>
+                              {eligibleDealer.full_name} (DEALER)
+                            </option>
+                          )}
+                        </select>
+                      </label>
+                      <label className="space-y-1">
+                        <span className="font-medium text-slate-700">Severity *</span>
+                        <select
+                          value={sp.severity}
+                          onChange={(e) =>
+                            updateTaskSpec(item.rule_id, {
+                              severity: e.target.value as "critical" | "major" | "minor",
+                            })
+                          }
+                          className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
+                        >
+                          <option value="critical">critical</option>
+                          <option value="major">major</option>
+                          <option value="minor">minor</option>
+                        </select>
+                      </label>
+                      <label className="space-y-1">
+                        <span className="font-medium text-slate-700">Due (IST +05:30) *</span>
+                        <input
+                          type="datetime-local"
+                          value={sp.due_ist_local}
+                          onChange={(e) =>
+                            updateTaskSpec(item.rule_id, { due_ist_local: e.target.value })
+                          }
+                          className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
+                        />
+                      </label>
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="font-medium text-slate-700">Corrective Instruction *</span>
+                      <textarea
+                        rows={2}
+                        value={sp.instruction}
+                        onChange={(e) =>
+                          updateTaskSpec(item.rule_id, { instruction: e.target.value })
+                        }
+                        placeholder="Describe the exact remediation required."
+                        className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="font-medium text-slate-700">Proof Requirement *</span>
+                      <input
+                        type="text"
+                        value={sp.proof_requirement}
+                        onChange={(e) =>
+                          updateTaskSpec(item.rule_id, { proof_requirement: e.target.value })
+                        }
+                        placeholder="e.g., Wide daylight exterior photograph showing full signage."
+                        className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900"
+                      />
+                    </label>
+                  </fieldset>
+                );
+              })}
+
+              {validationErrors.length > 0 && (
+                <ul className="space-y-0.5 text-[11px] text-amber-900">
+                  {validationErrors.map((e, i) => (
+                    <li key={i}>• {e}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -386,7 +672,7 @@ export function AuditorV3Panel({
       <ConfirmDialog
         open={approveOpen}
         title="Commit atomic baseline approval?"
-        description={`Freezes the immutable baseline at revision ${previewRev}, calculates authoritative scores, and opens ${preview?.open_task_count ?? 0} corrective task(s) in one transaction.`}
+        description={`Freezes the immutable baseline at revision ${previewRev}, calculates authoritative scores, and opens ${preview?.open_task_count ?? 0} corrective task(s) with your explicit specifications in one transaction.`}
         confirmLabel="Confirm Baseline Approval"
         busy={approveBusy}
         onConfirm={() => void handleAtomicApprove()}
@@ -409,6 +695,11 @@ export function AuditorV3Panel({
             className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
           />
         </label>
+        {validationErrors.length > 0 && (
+          <p role="alert" className="mt-2 text-xs text-rose-700">
+            {validationErrors[0]}
+          </p>
+        )}
       </ConfirmDialog>
     </div>
   );

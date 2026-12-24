@@ -19,6 +19,7 @@ import { AuditorV3Panel } from "@/components/auditor/AuditorV3Panel";
 import { ProcessingStatusBadge } from "@/components/AnalysisStatus";
 import { AppShell } from "@/components/shell/AppShell";
 import { PrivateImage } from "@/components/shared/PrivateImage";
+import { PrivacyClearancePanel } from "@/components/shared/PrivacyClearancePanel";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ErrorAlert } from "@/components/ui/ErrorAlert";
 import { FormField, INPUT_BASE_CLASS } from "@/components/ui/FormField";
@@ -95,6 +96,7 @@ export default function AuditorReviewDetailPage({
   const [decisionReason, setDecisionReason] = useState("");
   const [naDecisionReason, setNaDecisionReason] = useState("");
   const [retakeReason, setRetakeReason] = useState("");
+  const [v3RefreshTick, setV3RefreshTick] = useState(0);
   const [retakeDueIst, setRetakeDueIst] = useState(() =>
     defaultFutureIstInput(48),
   );
@@ -453,6 +455,7 @@ export default function AuditorReviewDetailPage({
       );
       setDecisionReason("");
       setNaDecisionReason("");
+      setV3RefreshTick((t) => t + 1);
       void loadWorkspace({ silent: true });
       return;
     }
@@ -521,6 +524,7 @@ export default function AuditorReviewDetailPage({
       setDecisionNotice(
         `Retake requested for ${succeeded.join(", ")} (due ${formatIstDateTime(utcDue)}).`,
       );
+      setV3RefreshTick((t) => t + 1);
       void loadWorkspace({ silent: true });
       return;
     }
@@ -678,6 +682,7 @@ export default function AuditorReviewDetailPage({
               auditId={workspace.audit.audit_id}
               auditStatus={workspace.audit.status}
               auditRevision={workspace.audit.revision ?? 1}
+              externalRefreshKey={v3RefreshTick}
               onApproved={async () => {
                 await loadWorkspace({ silent: true });
               }}
@@ -834,6 +839,21 @@ export default function AuditorReviewDetailPage({
                     isHistorical={showHistorical}
                     onAccessDenied={handleAccessDenied}
                   />
+
+                  {workspace.audit.lifecycle_version === "v3" &&
+                    displayedEvidenceList[selectedEvidenceIndex] && (
+                      <PrivacyClearancePanel
+                        mode="evidence"
+                        auditId={workspace.audit.audit_id}
+                        evidenceId={displayedEvidenceList[selectedEvidenceIndex].evidence_id}
+                        readOnly={
+                          account?.role !== "AUDITOR" ||
+                          workspace.audit.status === "closed" ||
+                          workspace.audit.status === "superseded" ||
+                          workspace.audit.status === "review_completed"
+                        }
+                      />
+                    )}
 
                   {activeRuleEntry.rule.reference_image_id && (
                     <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-4 shadow-xs">

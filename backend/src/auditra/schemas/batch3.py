@@ -155,6 +155,7 @@ class CapturePlanDto(BaseModel):
     lifecycle_version: str
     revision: int
     consent_status: Literal["absent", "granted", "withdrawn"]
+    upload_mode: UploadModeLiteral = "local_multipart"
     rules: list[CapturePlanRuleDto]
 
 
@@ -290,6 +291,12 @@ class RationalScoreDto(BaseModel):
     is_unscorable: bool = False
 
 
+class TaskOwnerOptionDto(BaseModel):
+    user_id: str
+    full_name: str
+    role: Literal["DEALER"]
+
+
 class ApprovalPreviewItemDto(BaseModel):
     rule_id: str
     title: str
@@ -309,7 +316,47 @@ class ApprovalPreviewDto(BaseModel):
     score_preview: RationalScoreDto
     will_open_correction: bool
     open_task_count: int
+    pending_weight: int = 0
+    eligible_owners: list[TaskOwnerOptionDto] = Field(default_factory=list)
     items: list[ApprovalPreviewItemDto]
+
+
+class MaskRegionDto(BaseModel):
+    x_min: float = Field(ge=0.0, le=1.0)
+    y_min: float = Field(ge=0.0, le=1.0)
+    x_max: float = Field(ge=0.0, le=1.0)
+    y_max: float = Field(ge=0.0, le=1.0)
+    reason: str = Field(default="pii_redaction", min_length=1, max_length=200)
+
+
+class PrivacyClearanceRequest(BaseModel):
+    decision: Literal["clear_no_mask", "clear_with_masks", "withhold_manual"]
+    mask_regions: list[MaskRegionDto] = Field(default_factory=list)
+    reason: str = Field(default="", max_length=1000)
+
+
+class PrivacyClearanceStatusDto(BaseModel):
+    asset_type: Literal["evidence", "correction_proof", "reference_image"]
+    asset_id: str
+    audit_id: str | None = None
+    media_url: str
+    consent_status: Literal["absent", "granted", "withdrawn", "not_applicable"]
+    privacy_disposition: str
+    clearance_decision: str | None = None
+    clearance_note: str | None = None
+    cleared_by_user_id: str | None = None
+    reviewer_role: str | None = None
+    source_sha256_hex: str
+    derived_sha256_hex: str | None = None
+    exif_orientation: int | None = None
+    width: int | None = None
+    height: int | None = None
+    masked_regions: list[MaskRegionDto] = Field(default_factory=list)
+    created_at: datetime | None = None
+
+    @field_serializer("created_at")
+    def _ser_created(self, value: datetime | None) -> str | None:
+        return _iso_z(value)
 
 
 class BaselineApprovalReceiptDto(BaseModel):
@@ -418,6 +465,9 @@ class CorrectiveTaskDto(BaseModel):
     resolved_by: str | None = None
     resolved_at: datetime | None = None
     created_at: datetime
+    owner_eligible: bool = True
+    eligible_dealer_user_id: str | None = None
+    eligible_dealer_name: str | None = None
     proof_attempts: list[ProofAttemptDto] = Field(default_factory=list)
     decisions: list[ProofVerificationDecisionDto] = Field(default_factory=list)
 
@@ -434,6 +484,11 @@ class SubmitTaskProofRequest(BaseModel):
 class VerifyTaskProofRequest(BaseModel):
     proof_id: str = Field(min_length=1, max_length=64)
     decision: Literal["accept", "reject"]
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class ReassignTaskOwnerRequest(BaseModel):
+    owner_user_id: str = Field(min_length=1, max_length=64)
     reason: str = Field(min_length=3, max_length=1000)
 
 

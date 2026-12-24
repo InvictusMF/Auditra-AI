@@ -399,11 +399,30 @@ def test_e2e_v3_multibatch_uploads_privacy_scoring_tasks_concurrency_and_superse
         == 409
     )
 
+    due_5d = (datetime.now(timezone.utc) + timedelta(days=5)).replace(microsecond=0).isoformat()
+    v3_task_specs = [
+        {
+            "rule_id": "r_fail4",
+            "owner_user_id": "usr_dealer_s17",
+            "instruction": "Remediate rule r_fail4 non-compliance.",
+            "proof_requirement": "Upload fresh wide-angle daylight photo.",
+            "severity": "critical",
+            "due_at": due_5d,
+        },
+        {
+            "rule_id": "r_fail3",
+            "owner_user_id": "usr_dealer_s17",
+            "instruction": "Remediate rule r_fail3 non-compliance.",
+            "proof_requirement": "Upload fresh close-up glare-free photo.",
+            "severity": "major",
+            "due_at": due_5d,
+        },
+    ]
     # Complete baseline approval: 422 missing header, 412 stale rev, 200 success -> revision=4 -> exact replay even at rev=4!
     assert (
         aud.post(
             f"/api/v1/audits/{audit_id}/complete-review",
-            json={"summary_note": "Baseline ok"},
+            json={"summary_note": "Baseline ok", "task_specs": v3_task_specs},
             headers={**csrf_headers(aud_csrf), "Idempotency-Key": "app_v3_1"},
         ).status_code
         == 422
@@ -411,14 +430,14 @@ def test_e2e_v3_multibatch_uploads_privacy_scoring_tasks_concurrency_and_superse
     assert (
         aud.post(
             f"/api/v1/audits/{audit_id}/complete-review",
-            json={"summary_note": "Baseline ok"},
+            json={"summary_note": "Baseline ok", "task_specs": v3_task_specs},
             headers={**csrf_headers(aud_csrf), "If-Match": '"2"', "Idempotency-Key": "app_v3_1"},
         ).status_code
         == 412
     )
     approved = aud.post(
         f"/api/v1/audits/{audit_id}/complete-review",
-        json={"summary_note": "Baseline ok"},
+        json={"summary_note": "Baseline ok", "task_specs": v3_task_specs},
         headers={**csrf_headers(aud_csrf), "If-Match": '"3"', "Idempotency-Key": "app_v3_1"},
     )
     assert approved.status_code == 200
@@ -430,7 +449,7 @@ def test_e2e_v3_multibatch_uploads_privacy_scoring_tasks_concurrency_and_superse
     # Replay with SAME original stale If-Match='"3"' still replays exact original body + X-Idempotent-Replay: true!
     replay = aud.post(
         f"/api/v1/audits/{audit_id}/complete-review",
-        json={"summary_note": "Baseline ok"},
+        json={"summary_note": "Baseline ok", "task_specs": v3_task_specs},
         headers={**csrf_headers(aud_csrf), "If-Match": '"3"', "Idempotency-Key": "app_v3_1"},
     )
     assert replay.status_code == 200
@@ -440,7 +459,7 @@ def test_e2e_v3_multibatch_uploads_privacy_scoring_tasks_concurrency_and_superse
     # Mutated payload with same Idempotency-Key fails 409 IDEMPOTENCY_CONFLICT
     conflict = aud.post(
         f"/api/v1/audits/{audit_id}/complete-review",
-        json={"summary_note": "Changed payload"},
+        json={"summary_note": "Changed payload", "task_specs": v3_task_specs},
         headers={**csrf_headers(aud_csrf), "If-Match": '"4"', "Idempotency-Key": "app_v3_1"},
     )
     assert conflict.status_code == 409

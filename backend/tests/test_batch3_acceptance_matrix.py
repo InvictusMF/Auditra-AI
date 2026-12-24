@@ -159,7 +159,17 @@ def test_complete_54q_multibatch_60photos_lifecycle_and_local_perf(seeded_pg: Se
 
     app_r = aud.post(
         f"/api/v1/audits/{audit_id}/complete-review",
-        json={"summary_note": "54Q baseline approved"},
+        json={
+            "summary_note": "54Q baseline approved",
+            "task_specs": [{
+                "rule_id": fail_rid,
+                "owner_user_id": "usr_dealer_s17",
+                "instruction": "Remediate failed signage rule.",
+                "proof_requirement": "Upload fresh wide-angle daylight photo.",
+                "severity": "major",
+                "due_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+            }],
+        },
         headers={**csrf_headers(aud_csrf), "If-Match": '"3"', "Idempotency-Key": "app54"},
     )
     assert app_r.status_code == 200
@@ -241,12 +251,20 @@ def test_concurrent_approval_and_proof_decision_races_and_reassignment_authz(see
     )
 
     # Concurrent approval race: 2 distinct keys on same If-Match='"3"' -> one 200, one 412!
+    race_specs = [{
+        "rule_id": "rule_counter_unobstructed",
+        "owner_user_id": "usr_dealer_s17",
+        "instruction": "Clear obstruction from counter.",
+        "proof_requirement": "Upload clear counter photo.",
+        "severity": "major",
+        "due_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+    }]
     def _approve(key: str) -> int:
         c = TestClient(app)
         csrf = login_client(c, email="auda@voltra.example", password="Password123!")
         return c.post(
             f"/api/v1/audits/{aid}/complete-review",
-            json={"summary_note": "Parallel approval"},
+            json={"summary_note": "Parallel approval", "task_specs": race_specs},
             headers={**csrf_headers(csrf), "If-Match": '"3"', "Idempotency-Key": key},
         ).status_code
 
@@ -303,7 +321,28 @@ def test_concurrent_approval_and_proof_decision_races_and_reassignment_authz(see
     try:
         sf = build_session_factory(eng)
         st = LocalEvidenceStorage(seeded_pg.resolve_evidence_storage_dir())
-        assert process_one_job(sf, storage=st, analyzer=_MockPr22CorrectionAnalyzer(), settings=seeded_pg) == "completed"
+        from sqlalchemy import select
+        from auditra.models import Evidence
+        from auditra.services.privacy_pipeline import process_evidence_privacy_derivation
+
+        with session_scope(sf) as s:
+            for ev in s.execute(select(Evidence).where(Evidence.audit_id == aid)).scalars().all():
+                raw = st.get_bytes(ev.storage_key)
+                process_evidence_privacy_derivation(s, evidence=ev, raw_bytes=raw, storage=st, explicit_clearance=True)
+        # Drain the initial_review job first so the next claimed job is the correction_comparison proof job.
+        from auditra.models import AnalysisJob
+        with session_scope(sf) as s:
+            for j in s.execute(select(AnalysisJob).where(AnalysisJob.audit_id == aid, AnalysisJob.job_purpose != "correction_comparison")).scalars().all():
+                j.status = "completed"
+        analyzer = _MockPr22CorrectionAnalyzer()
+        called_counter = [0]
+        orig_analyze = analyzer.analyze_job
+        def _counted(job):
+            called_counter[0] += 1
+            return orig_analyze(job)
+        analyzer.analyze_job = _counted  # type: ignore[method-assign]
+        assert process_one_job(sf, storage=st, analyzer=analyzer, settings=seeded_pg) == "completed"
+        assert called_counter[0] == 1
     finally:
         eng.dispose()
 
@@ -368,7 +407,21 @@ def test_repeat_failure_streak_increments_and_resets_on_pass(seeded_pg: Settings
         dlr.post(f"/api/v1/audits/{aid}/upload-intents/{intent['intent_id']}/finalize", files={"file": ("s.jpg", img, "image/jpeg")}, headers={**csrf_headers(dlr_csrf), "Idempotency-Key": f"stf_{run_idx}"})
         dlr.post(f"/api/v1/audits/{aid}/submissions", json={"submission_type": "initial", "idempotency_key": f"sts_{run_idx}"}, headers={**csrf_headers(dlr_csrf), "If-Match": '"1"'})
         aud.post(f"/api/v1/audits/{aid}/rules/rule_counter_unobstructed/decision", json={"decision_type": "manual_decision", "final_outcome": outcome, "reason": f"Run {run_idx}"}, headers=csrf_headers(aud_csrf))
-        app_r = aud.post(f"/api/v1/audits/{aid}/complete-review", json={}, headers={**csrf_headers(aud_csrf), "If-Match": '"2"', "Idempotency-Key": f"sta_{run_idx}"}).json()
+        st_body = (
+            {
+                "task_specs": [{
+                    "rule_id": "rule_counter_unobstructed",
+                    "owner_user_id": "usr_dealer_s17",
+                    "instruction": f"Remediate streak run {run_idx}.",
+                    "proof_requirement": "Upload clear counter view.",
+                    "severity": "major",
+                    "due_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+                }]
+            }
+            if outcome == "fail"
+            else {}
+        )
+        app_r = aud.post(f"/api/v1/audits/{aid}/complete-review", json=st_body, headers={**csrf_headers(aud_csrf), "If-Match": '"2"', "Idempotency-Key": f"sta_{run_idx}"}).json()
         eng = build_engine(seeded_pg)
         try:
             with build_session_factory(eng)() as s:

@@ -25,6 +25,7 @@ from auditra.models import Audit, AuditRule, CorrectiveTask, Evidence
 from auditra.schemas.batch3 import (
     ApprovalPreviewDto,
     CorrectiveTaskDto,
+    ReassignTaskOwnerRequest,
     SimulateScoreRequest,
     SimulateScoreResponseDto,
     SubmitTaskProofRequest,
@@ -48,6 +49,7 @@ from auditra.services.batch3_common import (
 from auditra.services.corrections import (
     build_approval_preview,
     build_task_dto,
+    resolve_eligible_task_dealer,
     simulate_audit_score,
     submit_task_proof_attempt,
     supersede_unscorable_audit,
@@ -147,11 +149,16 @@ def simulate_score_what_if(
     auth: AuthenticatedContext = Depends(get_authenticated_context),
     session: Session = Depends(get_db_session),
 ) -> SimulateScoreResponseDto:
-    """Read-only score simulator performing zero database writes."""
-    if auth.account.role not in {"AUDITOR", "ADMIN"}:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only AUDITOR or ADMIN can run score simulations.")
+    """Read-only score simulator performing zero database writes (ADMIN, assigned AUDITOR, or owning DEALER post-baseline)."""
+    if auth.account.role not in {"AUDITOR", "ADMIN", "DEALER"}:
+        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Unsupported role for score simulation.")
     audit = authorize_audit_read(session, audit_id=audit_id, user_id=auth.account.user_id, user_role=auth.account.role)
-    return simulate_audit_score(session, audit=audit, payload=payload)
+    return simulate_audit_score(
+        session,
+        audit=audit,
+        payload=payload,
+        require_baseline=(auth.account.role == "DEALER"),
+    )
 
 
 @tasks_router.get("", response_model=list[CorrectiveTaskDto])
@@ -228,8 +235,14 @@ def start_corrective_task(
 ):
     """Transition an open corrective task to in_progress (task owner DEALER only)."""
     task, audit = _load_and_authorize_task(session, task_id=task_id, auth=auth, lock=True)
-    if auth.account.role != "DEALER" or task.owner_user_id != auth.account.user_id:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only the owning dealer may start this task.")
+    eligible_dealer = resolve_eligible_task_dealer(session, audit=audit, fresh=True)
+    if (
+        auth.account.role != "DEALER"
+        or task.owner_user_id != auth.account.user_id
+        or eligible_dealer is None
+        or auth.account.user_id != eligible_dealer.user_id
+    ):
+        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only the active assigned outlet dealer may start this task.")
 
     idem_key = require_idempotency_key(idempotency_key)
     req_hash = canonical_request_hash({"task_id": task_id, "action": "start"})
@@ -285,8 +298,14 @@ def upload_task_proof_evidence(
 ) -> UploadedEvidenceB2Dto:
     """Upload a fresh correction_proof photograph without mutating baseline latest_evidence_id."""
     task, audit = _load_and_authorize_task(session, task_id=task_id, auth=auth, lock=True)
-    if auth.account.role != "DEALER" or task.owner_user_id != auth.account.user_id:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only the owning dealer may upload proof photos.")
+    eligible_dealer = resolve_eligible_task_dealer(session, audit=audit, fresh=True)
+    if (
+        auth.account.role != "DEALER"
+        or task.owner_user_id != auth.account.user_id
+        or eligible_dealer is None
+        or auth.account.user_id != eligible_dealer.user_id
+    ):
+        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only the active assigned outlet dealer may upload proof photos.")
     if task.status == "resolved":
         raise ApiError(status.HTTP_409_CONFLICT, "TASK_ALREADY_RESOLVED", "Corrective task is already resolved.")
 
@@ -316,7 +335,7 @@ def upload_task_proof_evidence(
         expected_sha256=validated.sha256_hex,
     )
     dhash_hex = compute_dhash_hex(validated.image_bytes)
-    warnings = [w.model_dump() for w in assess_image_quality(validated.image_bytes, validated.media_type, max_image_pixels=settings.max_image_pixels)]
+    warnings = [w.model_dump(mode="json") for w in assess_image_quality(validated.image_bytes, validated.media_type, max_image_pixels=settings.max_image_pixels)]
 
     ar.last_upload_sequence += 1
     ev = Evidence(
@@ -356,8 +375,14 @@ def submit_corrective_proof(
 ):
     """Submit fresh correction proof evidence for verification (`open|in_progress -> awaiting_verification`)."""
     task, audit = _load_and_authorize_task(session, task_id=task_id, auth=auth, lock=True)
-    if auth.account.role != "DEALER" or task.owner_user_id != auth.account.user_id:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only the owning dealer may submit corrective proof.")
+    eligible_dealer = resolve_eligible_task_dealer(session, audit=audit, fresh=True)
+    if (
+        auth.account.role != "DEALER"
+        or task.owner_user_id != auth.account.user_id
+        or eligible_dealer is None
+        or auth.account.user_id != eligible_dealer.user_id
+    ):
+        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only the active assigned outlet dealer may submit corrective proof.")
 
     idem_key = require_idempotency_key(idempotency_key)
     req_hash = canonical_request_hash(payload.model_dump())
@@ -406,13 +431,21 @@ def verify_corrective_proof(
     response: Response,
     if_match: str | None = Header(default=None, alias="If-Match"),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    auth: AuthenticatedContext = Depends(require_auditor_or_admin_mutation),
+    auth: AuthenticatedContext = Depends(require_csrf_and_origin),
     session: Session = Depends(get_db_session),
 ):
-    """Accept or reject a pending proof attempt (`65->85->85->100` scoring + auto-closure when last resolved)."""
+    """Accept or reject a pending proof attempt (assigned AUDITOR only; ADMIN forbidden)."""
     task, audit = _load_and_authorize_task(session, task_id=task_id, auth=auth, lock=True)
-    if auth.account.role == "AUDITOR" and audit.assigned_auditor_user_id != auth.account.user_id:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "FORBIDDEN", "Only the assigned auditor or admin may verify proofs.")
+    if (
+        auth.account.role != "AUDITOR"
+        or audit.assigned_auditor_user_id != auth.account.user_id
+        or audit.outlet.assigned_dealer_user_id == auth.account.user_id
+    ):
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Only the active assigned auditor (distinct from submitter) may verify corrective proofs.",
+        )
 
     idem_key = require_idempotency_key(idempotency_key)
     req_hash = canonical_request_hash(payload.model_dump())
@@ -452,3 +485,120 @@ def verify_corrective_proof(
     session.commit()
     set_etag_header(response, task.revision)
     return receipt
+
+
+@tasks_router.post("/{task_id}/reassign-owner", response_model=CorrectiveTaskDto)
+def reassign_corrective_task_owner(
+    task_id: str,
+    payload: ReassignTaskOwnerRequest,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    auth: AuthenticatedContext = Depends(require_admin_mutation),
+    session: Session = Depends(get_db_session),
+):
+    """Transfer an unresolved corrective task strictly to the active DEALER currently assigned to its outlet.
+
+    Preserves all historical proofs, decisions, baseline scores, and attribution.
+    """
+    from auditra.services.audit_lifecycle import record_audit_event
+    from auditra.services.notifications import emit_notification
+
+    reason = payload.reason.strip()
+    if len(reason) < 3:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            "Reassignment reason must be at least 3 characters.",
+        )
+
+    task, audit = _load_and_authorize_task(session, task_id=task_id, auth=auth, lock=True)
+    idem_key = require_idempotency_key(idempotency_key)
+    req_hash = canonical_request_hash(
+        {"task_id": task_id, "owner_user_id": payload.owner_user_id.strip(), "reason": reason}
+    )
+    replay = lookup_idempotency_replay(
+        session,
+        company_id=audit.company_id,
+        actor_user_id=auth.account.user_id,
+        endpoint_key="task_reassign_owner",
+        resource_id=task_id,
+        idempotency_key=idem_key,
+        request_fingerprint=req_hash,
+    )
+    if replay is not None:
+        return replay
+
+    verify_revision_precondition(parse_strong_if_match(if_match), task.revision, resource="corrective_task")
+    if task.status == "resolved" or audit.status != "correction_open":
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "INVALID_STATE_TRANSITION",
+            "Only unresolved tasks on correction_open audits may have their owner reassigned.",
+        )
+
+    eligible_dealer = resolve_eligible_task_dealer(session, audit=audit, fresh=True)
+    if eligible_dealer is None or payload.owner_user_id.strip() != eligible_dealer.user_id:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            "Task owner can only be reassigned to the active DEALER currently assigned to this outlet within the same company.",
+        )
+
+    previous_owner = task.owner_user_id
+    if previous_owner == eligible_dealer.user_id:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "CONFLICT",
+            "Task is already owned by the active assigned outlet dealer.",
+        )
+
+    now = datetime.now(timezone.utc)
+    task.owner_user_id = eligible_dealer.user_id
+    task.revision += 1
+    record_audit_event(
+        session,
+        audit_id=audit.audit_id,
+        actor_user_id=auth.account.user_id,
+        actor_role=auth.account.role,
+        event_type="task_owner_reassigned",
+        summary=f"Reassigned corrective task {task.task_id} owner to active outlet dealer.",
+        payload={
+            "task_id": task.task_id,
+            "rule_id": task.rule_id,
+            "previous_owner_user_id": previous_owner,
+            "new_owner_user_id": eligible_dealer.user_id,
+            "reason": reason,
+        },
+        created_at=now,
+    )
+    emit_notification(
+        session,
+        recipient_user_id=eligible_dealer.user_id,
+        company_id=audit.company_id,
+        audit_id=audit.audit_id,
+        task_id=task.task_id,
+        event_type="baseline_approved",
+        priority="high",
+        title=f"Corrective Task Assigned: {task.rule_id}",
+        body=f"Task {task.task_id} was reassigned to you for remediation.",
+        dedupe_key=f"task_reassign:{task.task_id}:rev{task.revision}:{eligible_dealer.user_id}",
+        deep_link=f"/tasks/{task.task_id}",
+        created_at=now,
+    )
+    dto = build_task_dto(session, task)
+    save_idempotency_record(
+        session,
+        company_id=audit.company_id,
+        actor_user_id=auth.account.user_id,
+        endpoint_key="task_reassign_owner",
+        resource_id=task_id,
+        idempotency_key=idem_key,
+        request_fingerprint=req_hash,
+        response_status=status.HTTP_200_OK,
+        response_body=dto.model_dump(mode="json"),
+        now=now,
+    )
+    session.commit()
+    set_etag_header(response, task.revision)
+    return dto

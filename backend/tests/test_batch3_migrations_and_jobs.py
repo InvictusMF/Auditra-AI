@@ -27,13 +27,15 @@ from auditra.seed import (
 from tests.pg_helpers import make_image_bytes, make_test_settings, truncate_all_tables
 
 
-def test_migration_0003_to_0004_preserves_retake_job_purpose_and_webp(pg_test_url: str, tmp_path, monkeypatch) -> None:
+def test_migration_0003_to_0004_preserves_retake_job_purpose_and_webp(pg_engine, pg_test_url: str, tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("AUDITRA_DATABASE_URL", pg_test_url)
     get_settings.cache_clear()
     cfg = Config("alembic.ini")
     cfg.set_main_option("sqlalchemy.url", pg_test_url.replace("%", "%%"))
     settings = make_test_settings(database_url=pg_test_url, storage_dir=tmp_path / "mig_storage")
 
+    # Ensure prior tests' v3 rows (e.g. correction_open/closed/superseded) are cleared before downgrade test.
+    truncate_all_tables(pg_engine)
     command.downgrade(cfg, "20261215_0003")
     engine = build_engine(settings)
     try:

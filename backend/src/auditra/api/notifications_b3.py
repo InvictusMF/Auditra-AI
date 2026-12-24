@@ -10,11 +10,12 @@ from auditra.api.dependencies import (
     AuthenticatedContext,
     get_authenticated_context,
     get_db_session,
+    get_storage_backend,
     require_auditor_or_admin_mutation,
     require_csrf_and_origin,
 )
 from auditra.api.errors import ApiError
-from auditra.models import AnalysisJob
+from auditra.models import AnalysisFinding, AnalysisJob, Audit, AuditRule, CorrectionProofAttempt, ReferenceImage, SubmissionEvidence
 from auditra.schemas.batch3 import NotificationDto, NotificationsListDto
 from auditra.schemas.review import AnalysisJobDto
 from auditra.services.audit_lifecycle import build_analysis_job_dto
@@ -135,20 +136,95 @@ def retry_failed_analysis_job(
     job_id: str,
     auth: AuthenticatedContext = Depends(require_auditor_or_admin_mutation),
     session: Session = Depends(get_db_session),
+    storage=Depends(get_storage_backend),
 ) -> AnalysisJobDto:
-    """Reset a failed/provider_unavailable analysis job back to pending for worker pickup."""
+    """Reset a failed/provider_unavailable or newly-cleared privacy-blocked job back to pending."""
     job = session.execute(
         select(AnalysisJob).where(AnalysisJob.job_id == job_id).with_for_update()
     ).scalar_one_or_none()
     if job is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Analysis job not found.")
+    audit = session.get(Audit, job.audit_id)
     authorize_audit_read(session, audit_id=job.audit_id, user_id=auth.account.user_id, user_role=auth.account.role)
-    if job.status not in {"failed", "provider_unavailable"}:
+    if audit is None or audit.status in {"closed", "superseded", "review_completed"}:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "INVALID_STATE_TRANSITION",
+            "Cannot retry analysis job on a closed, superseded, or completed audit.",
+        )
+
+    was_privacy_blocked = bool(job.privacy_disposition and job.privacy_disposition.startswith("blocked_"))
+    if job.status not in {"failed", "provider_unavailable"} and not (
+        job.status == "completed" and was_privacy_blocked
+    ):
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "INVALID_STATE_TRANSITION",
             f"Cannot retry job in '{job.status}' status.",
         )
+    if was_privacy_blocked:
+        from auditra.services.privacy_pipeline import (
+            get_audit_consent_status,
+            resolve_job_privacy_disposition,
+            verify_and_load_cleared_reference_derivation,
+        )
+
+        if get_audit_consent_status(session, audit_id=job.audit_id) != "granted":
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "PRIVACY_CONSENT_REQUIRED",
+                f"Cannot retry job blocked by privacy policy ({job.privacy_disposition}) until active consent and clearance are recorded.",
+            )
+        ev_ids: list[str] = list(
+            session.execute(
+                select(SubmissionEvidence.evidence_id).where(
+                    SubmissionEvidence.submission_id == job.submission_id,
+                    SubmissionEvidence.rule_id == job.rule_id,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if job.proof_id:
+            proof = session.get(CorrectionProofAttempt, job.proof_id)
+            if proof is not None and proof.evidence_ids:
+                ev_ids.extend(list(proof.evidence_ids))
+        disp = resolve_job_privacy_disposition(
+            session,
+            audit_id=job.audit_id,
+            evidence_ids=ev_ids,
+            storage=storage,
+        )
+        if disp != "cleared":
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "PRIVACY_CLEARANCE_REQUIRED",
+                f"Cannot retry job until all evidence assets are cleared locally ({disp}).",
+            )
+        audit_rule = session.get(AuditRule, (job.audit_id, job.rule_id))
+        if audit_rule is not None and audit_rule.reference_image_id_snapshot:
+            ref_row = session.get(ReferenceImage, audit_rule.reference_image_id_snapshot)
+            if ref_row is not None:
+                ref_disp, _ = verify_and_load_cleared_reference_derivation(
+                    session,
+                    reference_image=ref_row,
+                    storage=storage,
+                )
+                if ref_disp != "cleared":
+                    raise ApiError(
+                        status.HTTP_409_CONFLICT,
+                        "PRIVACY_CLEARANCE_REQUIRED",
+                        f"Cannot retry job until template reference image is cleared ({ref_disp}).",
+                    )
+        # Clear only the system-blocked placeholder finding so the fresh worker run writes the advisory result.
+        old_finding = session.execute(
+            select(AnalysisFinding).where(AnalysisFinding.job_id == job.job_id)
+        ).scalar_one_or_none()
+        if old_finding is not None and old_finding.model_name is None:
+            session.delete(old_finding)
+            session.flush()
+        job.privacy_disposition = "cleared"
+
     job.status = "pending"
     job.attempt_count = 0
     job.next_retry_at = None

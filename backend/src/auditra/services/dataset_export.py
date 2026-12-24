@@ -16,9 +16,9 @@ from auditra.models import (
     AuditBaselineItem,
     Evidence,
     EvidenceDerivation,
+    PrivacyConsent,
     TrainingExportExclusion,
 )
-from auditra.services.privacy_pipeline import get_audit_consent_status
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +30,23 @@ class ExportedPseudonymousSample:
     derived_sha256_hex: str
 
 
+def _has_active_training_consent(session: Session, *, audit_id: str) -> bool:
+    """Require explicit training_export_permitted=True (inference consent alone is NOT training consent)."""
+    latest = session.execute(
+        select(PrivacyConsent)
+        .where(PrivacyConsent.audit_id == audit_id)
+        .order_by(PrivacyConsent.created_at.desc(), PrivacyConsent.consent_id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if latest is None:
+        return False
+    return bool(
+        latest.withdrawn_at is None
+        and latest.external_processing_consented
+        and latest.training_export_permitted
+    )
+
+
 def export_pseudonymous_training_dataset(
     session: Session,
     *,
@@ -37,7 +54,11 @@ def export_pseudonymous_training_dataset(
     export_enabled: bool = False,
     pseudonym_salt: str = "auditra_local_eval_salt",
 ) -> dict[str, Any]:
-    """Export EXIF-stripped pseudonymous records ONLY when explicitly enabled and never excluded/withdrawn."""
+    """Export EXIF-stripped pseudonymous records ONLY when explicitly enabled and never excluded/withdrawn.
+
+    Only exports original `submission` evidence aligned with `AuditBaselineItem.final_outcome`;
+    never labels `correction_proof` replacement photos with the original failed outcome.
+    """
     if not export_enabled:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
@@ -67,15 +88,23 @@ def export_pseudonymous_training_dataset(
 
     samples: list[dict[str, str]] = []
     excluded_count = 0
-    consent_cache: dict[str, str] = {}
+    training_consent_cache: dict[str, bool] = {}
 
     for audit, item, ev, drv in rows:
-        if audit.outlet_id in excl_by_scope["outlet"] or audit.audit_id in excl_by_scope["audit"] or ev.evidence_id in excl_by_scope["evidence"] or ev.training_excluded:
+        if (
+            ev.evidence_purpose == "correction_proof"
+            or audit.outlet_id in excl_by_scope["outlet"]
+            or audit.audit_id in excl_by_scope["audit"]
+            or ev.evidence_id in excl_by_scope["evidence"]
+            or ev.training_excluded
+        ):
             excluded_count += 1
             continue
-        if audit.audit_id not in consent_cache:
-            consent_cache[audit.audit_id] = get_audit_consent_status(session, audit_id=audit.audit_id)
-        if consent_cache[audit.audit_id] != "granted" or drv.privacy_disposition != "cleared" or not drv.exif_stripped:
+        if audit.audit_id not in training_consent_cache:
+            training_consent_cache[audit.audit_id] = _has_active_training_consent(
+                session, audit_id=audit.audit_id
+            )
+        if not training_consent_cache[audit.audit_id] or drv.privacy_disposition != "cleared" or not drv.exif_stripped:
             excluded_count += 1
             continue
 
@@ -85,6 +114,7 @@ def export_pseudonymous_training_dataset(
                 "pseudo_id": f"ps_{pseudo}",
                 "rule_id": item.rule_id,
                 "final_outcome": item.final_outcome,
+                "evidence_purpose": ev.evidence_purpose or "submission",
                 "derived_storage_key": drv.storage_key,
                 "derived_sha256_hex": drv.sha256_hex,
             }

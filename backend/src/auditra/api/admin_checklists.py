@@ -48,6 +48,8 @@ from auditra.schemas.batch3 import (
     ChecklistImportPreviewDto,
     ChecklistImportResultDto,
     ChecklistVersionDiffDto,
+    PrivacyClearanceRequest,
+    PrivacyClearanceStatusDto,
     ReferenceApprovalRequest,
     UpdateRuleAnswerTypeRequest,
 )
@@ -102,6 +104,15 @@ def _build_rule_dto(rule: ChecklistRule) -> ChecklistRuleDto:
         ),
         display_order=rule.display_order,
         latest_evidence_id=None,
+        verification_mode=getattr(rule, "verification_mode", "visual_only") or "visual_only",
+        answer_type_status=getattr(rule, "answer_type_status", "confirmed") or "confirmed",
+        source_question_id=getattr(rule, "source_question_id", None),
+        stable_key=getattr(rule, "stable_key", None),
+        focus_area_id=getattr(rule, "focus_area_id", None),
+        retake_guidance=getattr(rule, "retake_guidance", None),
+        subject_linkage=getattr(rule, "subject_linkage", None),
+        reference_approved_by=getattr(rule, "reference_approved_by", None),
+        reference_approved_at=getattr(rule, "reference_approved_at", None),
     )
 
 
@@ -116,6 +127,9 @@ def _build_version_dto(checklist: Checklist) -> ChecklistVersionDto:
         title=checklist.title,
         description=checklist.description,
         status=checklist.status,  # type: ignore[arg-type]
+        revision=getattr(checklist, "revision", 1) or 1,
+        source_kind=getattr(checklist, "source_kind", "manual") or "manual",
+        source_fingerprint=getattr(checklist, "source_fingerprint", None),
         published_at=checklist.published_at,
         created_by=checklist.created_by,
         created_at=checklist.created_at,
@@ -276,11 +290,13 @@ def create_checklist_draft(
 def get_checklist_version(
     checklist_id: str,
     version: str,
+    response: Response,
     _auth: AuthenticatedContext = Depends(require_admin),
     session: Session = Depends(get_db_session),
 ) -> ChecklistVersionDto:
-    """Inspect a specific checklist version and its ordered rules."""
+    """Inspect a specific checklist version and its ordered rules with strong revision ETag."""
     loaded = _get_version_or_404(session, checklist_id=checklist_id, version=version)
+    set_etag_header(response, getattr(loaded, "revision", 1) or 1)
     return _build_version_dto(loaded)
 
 
@@ -995,3 +1011,97 @@ def get_private_reference_image(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@reference_images_router.get(
+    "/{reference_image_id}/privacy",
+    response_model=PrivacyClearanceStatusDto,
+)
+def get_reference_privacy_status(
+    reference_image_id: str,
+    _auth: AuthenticatedContext = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> PrivacyClearanceStatusDto:
+    """Return latest privacy derivation status for a template reference image (ADMIN only)."""
+    from auditra.services.privacy_pipeline import build_reference_privacy_status_dto
+
+    ref_row = session.get(ReferenceImage, reference_image_id)
+    if ref_row is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Reference image not found.")
+    return build_reference_privacy_status_dto(session, reference_image=ref_row)
+
+
+@reference_images_router.post(
+    "/{reference_image_id}/privacy-clearance",
+    response_model=PrivacyClearanceStatusDto,
+)
+def record_reference_privacy_clearance(
+    reference_image_id: str,
+    payload: PrivacyClearanceRequest,
+    auth: AuthenticatedContext = Depends(require_admin_mutation),
+    session: Session = Depends(get_db_session),
+    storage: StorageBackend = Depends(get_storage_backend),
+) -> PrivacyClearanceStatusDto:
+    """Record narrowly scoped ADMIN privacy redaction/clearance for a template reference image."""
+    from auditra.services.privacy_pipeline import (
+        MaskRegion,
+        build_reference_privacy_status_dto,
+        process_reference_privacy_derivation,
+    )
+
+    ref_row = session.get(ReferenceImage, reference_image_id)
+    if ref_row is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Reference image not found.")
+
+    reason = payload.reason.strip()
+    regions: list[MaskRegion] = []
+    if payload.decision == "clear_with_masks":
+        if not payload.mask_regions:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "VALIDATION_ERROR",
+                "At least one redaction rectangle is required for clear_with_masks.",
+            )
+        for reg in payload.mask_regions:
+            mr = MaskRegion(
+                x_min=reg.x_min,
+                y_min=reg.y_min,
+                x_max=reg.x_max,
+                y_max=reg.y_max,
+                reason=reg.reason,
+            )
+            try:
+                mr.validate()
+            except ValueError as exc:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", str(exc)) from exc
+            regions.append(mr)
+    elif payload.decision in {"clear_no_mask", "withhold_manual"} and not reason:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            f"A reason is required for '{payload.decision}'.",
+        )
+
+    try:
+        raw_bytes = storage.get_bytes(ref_row.storage_key, expected_sha256=ref_row.sha256_hex)
+    except StorageError as exc:
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Original reference image file could not be read.",
+        ) from exc
+
+    process_reference_privacy_derivation(
+        session,
+        reference_image=ref_row,
+        raw_bytes=raw_bytes,
+        storage=storage,
+        mask_regions=regions,
+        explicit_clearance=(payload.decision in {"clear_no_mask", "clear_with_masks"}),
+        withhold_manual=(payload.decision == "withhold_manual"),
+        cleared_by_user_id=auth.account.user_id,
+        reviewer_role=auth.account.role,
+        clearance_note=reason or None,
+    )
+    session.commit()
+    return build_reference_privacy_status_dto(session, reference_image=ref_row)

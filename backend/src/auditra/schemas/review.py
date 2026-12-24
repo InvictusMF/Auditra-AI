@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, Field, field_serializer, field_validator
 
 from auditra.schemas.admin import AuditEventDto, ChecklistRuleDto
 from auditra.services.vision_boundary import BoundingRegion, QualityWarning
@@ -164,6 +164,10 @@ class AnalysisJobDto(BaseModel):
     submission_version: int
     audit_id: str
     rule_id: str
+    job_purpose: str | None = None
+    verification_mode: str | None = None
+    proof_id: str | None = None
+    privacy_disposition: str | None = None
     status: ProcessingStatus
     attempt_count: int
     max_attempts: int
@@ -261,10 +265,37 @@ class RetakeRequestDto(BaseModel):
         return res
 
 
+class CorrectiveTaskSpecInput(BaseModel):
+    """Explicit per-failure corrective task specification for v3 baseline approval."""
+
+    rule_id: str = Field(min_length=1, max_length=64)
+    owner_user_id: str = Field(min_length=1, max_length=64)
+    instruction: str = Field(min_length=3, max_length=2000)
+    proof_requirement: str = Field(min_length=3, max_length=1000)
+    severity: Literal["critical", "major", "minor"]
+    due_at: datetime
+
+    @field_validator("rule_id", "owner_user_id", "instruction", "proof_requirement")
+    @classmethod
+    def _strip_non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field cannot be blank.")
+        return cleaned
+
+    @field_validator("due_at")
+    @classmethod
+    def _require_aware_datetime(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("due_at must include an explicit timezone offset (UTC/IST).")
+        return value.astimezone(timezone.utc)
+
+
 class CompleteReviewRequest(BaseModel):
-    """Optional summary note when completing initial audit review."""
+    """Optional summary note and optional explicit per-failure task_specs when completing audit review."""
 
     summary_note: str | None = Field(default=None, max_length=2000)
+    task_specs: list[CorrectiveTaskSpecInput] | None = None
 
 
 class CompleteReviewResponse(BaseModel):
