@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, Field, field_serializer, field_validator
 
 from auditra.schemas.admin import AuditEventDto, ChecklistRuleDto
 from auditra.services.vision_boundary import BoundingRegion, QualityWarning
@@ -274,6 +274,21 @@ class CorrectiveTaskSpecInput(BaseModel):
     proof_requirement: str = Field(min_length=3, max_length=1000)
     severity: Literal["critical", "major", "minor"]
     due_at: datetime
+
+    @field_validator("rule_id", "owner_user_id", "instruction", "proof_requirement")
+    @classmethod
+    def _strip_non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field cannot be blank.")
+        return cleaned
+
+    @field_validator("due_at")
+    @classmethod
+    def _require_aware_datetime(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("due_at must include an explicit timezone offset (UTC/IST).")
+        return value.astimezone(timezone.utc)
 
 
 class CompleteReviewRequest(BaseModel):

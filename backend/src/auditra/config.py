@@ -86,6 +86,7 @@ class Settings(BaseSettings):
     analysis_lease_seconds: int = Field(default=120, ge=5, le=3600)
 
     worker_poll_interval_seconds: float = Field(default=1.0, ge=0.05, le=60.0)
+    worker_overdue_sweep_interval_seconds: float = Field(default=60.0, ge=1.0, le=3600.0)
     worker_lease_seconds: int = Field(default=120, ge=5, le=3600)
     worker_max_attempts: int = Field(default=3, ge=1, le=5)
     worker_retry_backoff_seconds: int = Field(default=5, ge=0, le=300)

@@ -310,7 +310,17 @@ def test_rbac_admin_proof_403_and_dealer_simulator_allowed(seeded_pg: Settings) 
     )
     apr = aud.post(
         f"/api/v1/audits/{aid}/complete-review",
-        json={"summary_note": "One failure"},
+        json={
+            "summary_note": "One failure",
+            "task_specs": [{
+                "rule_id": "rule_counter_unobstructed",
+                "owner_user_id": "usr_dealer_s17",
+                "instruction": "Clear obstruction from counter immediately.",
+                "proof_requirement": "Upload clear frontal counter photo.",
+                "severity": "major",
+                "due_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+            }],
+        },
         headers={**csrf_headers(aud_csrf), "If-Match": '"3"', "Idempotency-Key": "apr_rbac"},
     )
     assert apr.status_code == 200

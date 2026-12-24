@@ -39,6 +39,8 @@ from auditra.schemas.batch3 import (
     CreateUploadBatchRequest,
     CreateUploadIntentRequest,
     LinkEvidenceViewsRequest,
+    PrivacyClearanceRequest,
+    PrivacyClearanceStatusDto,
     RecordConsentRequest,
     RequiredViewSlotDto,
     ResolveReuseRequest,
@@ -65,6 +67,8 @@ from auditra.services.image_validation import (
     validate_image_bytes,
 )
 from auditra.services.privacy_pipeline import (
+    MaskRegion,
+    build_evidence_privacy_status_dto,
     get_audit_consent_status,
     process_evidence_privacy_derivation,
 )
@@ -916,3 +920,131 @@ def resolve_reuse_candidate(
         reviewed_by=cand.reviewed_by,
         disposition_note=cand.disposition_note,
     )
+
+
+@audits_b3_router.get(
+    "/{audit_id}/evidence/{evidence_id}/privacy",
+    response_model=PrivacyClearanceStatusDto,
+)
+def get_evidence_privacy_status(
+    audit_id: str,
+    evidence_id: str,
+    auth: AuthenticatedContext = Depends(get_authenticated_context),
+    session: Session = Depends(get_db_session),
+) -> PrivacyClearanceStatusDto:
+    """Return latest privacy derivation status and redaction regions (AUDITOR/ADMIN only)."""
+    if auth.account.role == "DEALER":
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Dealers cannot access internal privacy clearance diagnostics.",
+        )
+    authorize_audit_read(session, audit_id=audit_id, user_id=auth.account.user_id, user_role=auth.account.role)
+    ev = session.get(Evidence, evidence_id)
+    if ev is None or ev.audit_id != audit_id:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Evidence not found for audit.")
+    return build_evidence_privacy_status_dto(session, evidence=ev)
+
+
+@audits_b3_router.post(
+    "/{audit_id}/evidence/{evidence_id}/privacy-clearance",
+    response_model=PrivacyClearanceStatusDto,
+)
+def record_evidence_privacy_clearance(
+    audit_id: str,
+    evidence_id: str,
+    payload: PrivacyClearanceRequest,
+    auth: AuthenticatedContext = Depends(require_csrf_and_origin),
+    session: Session = Depends(get_db_session),
+    storage: StorageBackend = Depends(get_storage_backend),
+) -> PrivacyClearanceStatusDto:
+    """Record assigned auditor local redaction masks, explicit clearance, or manual-only withhold."""
+    audit = _lock_audit_with_access(session, audit_id=audit_id, auth=auth, require_dealer=False)
+    if (
+        auth.account.role != "AUDITOR"
+        or audit.assigned_auditor_user_id != auth.account.user_id
+        or audit.outlet.assigned_dealer_user_id == auth.account.user_id
+    ):
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Only the active assigned auditor (distinct from submitter) may clear or mask evidence.",
+        )
+    if audit.status in {"closed", "superseded", "review_completed"}:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "INVALID_STATE_TRANSITION",
+            f"Privacy clearance cannot be modified while audit is in '{audit.status}' status.",
+        )
+
+    ev = session.get(Evidence, evidence_id)
+    if ev is None or ev.audit_id != audit_id:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Evidence not found for audit.")
+
+    reason = payload.reason.strip()
+    regions: list[MaskRegion] = []
+    if payload.decision == "clear_with_masks":
+        if not payload.mask_regions:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "VALIDATION_ERROR",
+                "At least one redaction rectangle is required for clear_with_masks.",
+            )
+        for reg in payload.mask_regions:
+            mr = MaskRegion(
+                x_min=reg.x_min,
+                y_min=reg.y_min,
+                x_max=reg.x_max,
+                y_max=reg.y_max,
+                reason=reg.reason,
+            )
+            try:
+                mr.validate()
+            except ValueError as exc:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", str(exc)) from exc
+            regions.append(mr)
+    elif payload.decision in {"clear_no_mask", "withhold_manual"} and not reason:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            f"A reason is required for '{payload.decision}'.",
+        )
+
+    try:
+        raw_bytes = storage.get_bytes(ev.storage_key, expected_sha256=ev.sha256_hex)
+    except StorageError as exc:
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Original evidence file could not be read for local redaction.",
+        ) from exc
+
+    result = process_evidence_privacy_derivation(
+        session,
+        evidence=ev,
+        raw_bytes=raw_bytes,
+        storage=storage,
+        mask_regions=regions,
+        explicit_clearance=(payload.decision in {"clear_no_mask", "clear_with_masks"}),
+        cleared_by_user_id=auth.account.user_id,
+        reviewer_role=auth.account.role,
+        clearance_decision=payload.decision,
+        clearance_note=reason or None,
+    )
+    record_audit_event(
+        session,
+        audit_id=audit_id,
+        actor_user_id=auth.account.user_id,
+        actor_role=auth.account.role,
+        event_type="privacy_clearance_recorded",
+        summary=f"Recorded privacy clearance '{payload.decision}' for {evidence_id}.",
+        payload={
+            "evidence_id": evidence_id,
+            "decision": payload.decision,
+            "disposition": result.privacy_disposition,
+            "mask_count": result.masked_region_count,
+            "derived_sha256_hex": result.derived_sha256_hex,
+        },
+    )
+    session.commit()
+    return build_evidence_privacy_status_dto(session, evidence=ev)

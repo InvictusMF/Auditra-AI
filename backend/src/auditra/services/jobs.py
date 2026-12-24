@@ -29,8 +29,8 @@ from auditra.models import (
 )
 from auditra.services.privacy_pipeline import (
     resolve_job_privacy_disposition,
-    strip_exif_and_create_derived_jpeg,
     verify_and_load_cleared_derivation,
+    verify_and_load_cleared_reference_derivation,
 )
 from auditra.services.storage import StorageBackend, StorageError
 from auditra.services.vision_boundary import (
@@ -433,15 +433,21 @@ def _build_job_input(
                 "invalid_image",
                 "Unsupported reference image media type.",
             )
-        raw_ref_bytes = storage.get_bytes(ref_row.storage_key, expected_sha256=ref_row.sha256_hex)
-        if len(raw_ref_bytes) != ref_row.byte_size:
-            raise StorageError("Stored reference image byte size mismatch.")
         if is_v3:
-            # Strip EXIF/GPS/XMP metadata from reference images too before external dispatch.
-            clean_ref_bytes, _ori, _w, _h = strip_exif_and_create_derived_jpeg(raw_ref_bytes)
+            # Require verified, EXIF-stripped, explicitly cleared reference derivation before dispatch.
+            ref_disp, clean_ref_bytes = verify_and_load_cleared_reference_derivation(
+                session,
+                reference_image=ref_row,
+                storage=storage,
+            )
+            if ref_disp != "cleared" or clean_ref_bytes is None:
+                raise _JobPrivacyBlockedError(ref_disp)
             ref_bytes = clean_ref_bytes
             ref_media: AllowedMediaType = "image/jpeg"
         else:
+            raw_ref_bytes = storage.get_bytes(ref_row.storage_key, expected_sha256=ref_row.sha256_hex)
+            if len(raw_ref_bytes) != ref_row.byte_size:
+                raise StorageError("Stored reference image byte size mismatch.")
             ref_bytes = raw_ref_bytes
             ref_media = ref_row.media_type  # type: ignore[assignment]
         ref_input = ReferenceImageInput(

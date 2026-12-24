@@ -41,6 +41,7 @@ from auditra.schemas.batch3 import (
     SupersedeAuditRequest,
     SupersedeAuditResponseDto,
     TaskDecisionReceiptDto,
+    TaskOwnerOptionDto,
 )
 from auditra.services.audit_lifecycle import record_audit_event, transition_audit_status
 from auditra.services.notifications import emit_notification
@@ -201,6 +202,32 @@ def build_approval_preview(session: Session, *, audit: Audit) -> ApprovalPreview
         if not blocking and score.is_unscorable:
             blocking.append("Total scorable weight T=0 (all rules N/A); audit must be superseded.")
 
+    eligible_owners: list[TaskOwnerOptionDto] = []
+    from auditra.models import Account
+
+    owner_ids: list[str] = []
+    if audit.outlet.assigned_dealer_user_id:
+        owner_ids.append(audit.outlet.assigned_dealer_user_id)
+    if audit.assigned_auditor_user_id and audit.assigned_auditor_user_id not in owner_ids:
+        owner_ids.append(audit.assigned_auditor_user_id)
+    if owner_ids:
+        for acct in (
+            session.execute(
+                select(Account).where(Account.user_id.in_(owner_ids), Account.status == "active")
+            )
+            .scalars()
+            .all()
+        ):
+            if acct.role == "DEALER" and acct.user_id == audit.outlet.assigned_dealer_user_id:
+                eligible_owners.append(
+                    TaskOwnerOptionDto(user_id=acct.user_id, full_name=acct.full_name, role="DEALER")
+                )
+            elif acct.role == "AUDITOR" and acct.user_id == audit.assigned_auditor_user_id:
+                eligible_owners.append(
+                    TaskOwnerOptionDto(user_id=acct.user_id, full_name=acct.full_name, role="AUDITOR")
+                )
+    eligible_owners.sort(key=lambda o: (0 if o.role == "DEALER" else 1, o.full_name, o.user_id))
+
     return ApprovalPreviewDto(
         audit_id=audit.audit_id,
         lifecycle_version=audit.lifecycle_version,
@@ -211,6 +238,7 @@ def build_approval_preview(session: Session, *, audit: Audit) -> ApprovalPreview
         will_open_correction=(failed_count > 0),
         open_task_count=failed_count,
         pending_weight=pending_weight,
+        eligible_owners=eligible_owners,
         items=items_out,
     )
 
@@ -318,11 +346,16 @@ def execute_v3_baseline_approval(
     session.add(baseline)
     session.flush()
 
-    dealer_owner_id = audit.outlet.assigned_dealer_user_id or actor_user_id
     failed_rule_ids = {
         ar.rule_id for ar in ordered_rules if str(decs[ar.rule_id].final_outcome) == "fail"
     }
     specs_by_rule: dict[str, Any] = {}
+    if failed_rule_ids and task_specs is None:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            f"Explicit task_specs are required for every confirmed failed rule ({', '.join(sorted(failed_rule_ids))}).",
+        )
     if task_specs is not None:
         from auditra.models import Account
 
@@ -335,9 +368,19 @@ def execute_v3_baseline_approval(
             owner_row = session.get(Account, sp.owner_user_id.strip())
             if owner_row is None or owner_row.status != "active":
                 raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Task owner '{sp.owner_user_id}' must be an active account.")
-            if owner_row.role == "DEALER" and audit.outlet.assigned_dealer_user_id and owner_row.user_id != audit.outlet.assigned_dealer_user_id:
-                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", "Cross-outlet task owner is not permitted.")
-            due_utc = sp.due_at if sp.due_at.tzinfo else sp.due_at.replace(tzinfo=timezone.utc)
+            allowed_owner = (
+                (owner_row.role == "DEALER" and owner_row.user_id == audit.outlet.assigned_dealer_user_id)
+                or (owner_row.role == "AUDITOR" and owner_row.user_id == audit.assigned_auditor_user_id)
+            )
+            if not allowed_owner:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", "Task owner must be the active assigned dealer of this outlet or assigned auditor.")
+            instr = sp.instruction.strip()
+            preq = sp.proof_requirement.strip()
+            if len(instr) < 3 or len(preq) < 3:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Task instruction and proof_requirement for '{rid}' cannot be blank.")
+            if sp.due_at.tzinfo is None or sp.due_at.utcoffset() is None:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Task due_at for '{rid}' must include an explicit timezone.")
+            due_utc = sp.due_at.astimezone(timezone.utc)
             if due_utc <= ts:
                 raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "VALIDATION_ERROR", f"Task due_at for '{rid}' must be in the future.")
             specs_by_rule[rid] = sp
@@ -350,7 +393,6 @@ def execute_v3_baseline_approval(
             )
 
     task_ids: list[str] = []
-    default_task_due = ts + timedelta(days=7)
 
     for ar in ordered_rules:
         dec = decs[ar.rule_id]
@@ -400,19 +442,12 @@ def execute_v3_baseline_approval(
 
         if outcome == "fail":
             task_id = f"tsk_{uuid4().hex[:16]}"
-            spec = specs_by_rule.get(ar.rule_id)
-            if spec is not None:
-                instruction = spec.instruction.strip()
-                proof_req = spec.proof_requirement.strip()
-                task_owner = spec.owner_user_id.strip()
-                task_sev = spec.severity
-                task_due = spec.due_at if spec.due_at.tzinfo else spec.due_at.replace(tzinfo=timezone.utc)
-            else:
-                instruction = (dec.reason or "").strip() or f"Remediate non-compliance for '{ar.title_snapshot}'."
-                proof_req = f"Upload fresh corrective photograph(s) showing: {ar.required_view_snapshot}"
-                task_owner = dealer_owner_id
-                task_sev = ar.severity_snapshot
-                task_due = default_task_due
+            spec = specs_by_rule[ar.rule_id]
+            instruction = spec.instruction.strip()
+            proof_req = spec.proof_requirement.strip()
+            task_owner = spec.owner_user_id.strip()
+            task_sev = spec.severity
+            task_due = spec.due_at.astimezone(timezone.utc)
             session.add(
                 CorrectiveTask(
                     task_id=task_id,

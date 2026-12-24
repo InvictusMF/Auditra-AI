@@ -629,6 +629,7 @@ def revise_audit_deadline(
     was_overdue = compute_is_overdue(audit)
 
     audit.due_at = new_due
+    audit.deadline_revision = (getattr(audit, "deadline_revision", 1) or 1) + 1
     record_audit_event(
         session,
         audit_id=audit.audit_id,
