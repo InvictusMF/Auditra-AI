@@ -288,7 +288,7 @@ export interface ApprovalPreviewItemDto {
 export interface TaskOwnerOptionDto {
   user_id: string;
   full_name: string;
-  role: "DEALER" | "AUDITOR" | "ADMIN";
+  role: "DEALER";
 }
 
 export interface CorrectiveTaskSpecInput {
@@ -418,6 +418,9 @@ export interface CorrectiveTaskDto {
   resolved_by: string | null;
   resolved_at: string | null;
   created_at: string;
+  owner_eligible?: boolean;
+  eligible_dealer_user_id?: string | null;
+  eligible_dealer_name?: string | null;
   proof_attempts: ProofAttemptDto[];
   decisions: ProofVerificationDecisionDto[];
 }
@@ -1256,12 +1259,9 @@ export function parseApprovalPreview(raw: unknown): ApprovalPreviewDto | null {
       }
       const uid = asNonEmptyString(o.user_id);
       const name = asNonEmptyString(o.full_name);
-      const role =
-        o.role === "DEALER" || o.role === "AUDITOR" || o.role === "ADMIN"
-          ? o.role
-          : null;
-      if (uid && name && role) {
-        eligibleOwners.push({ user_id: uid, full_name: name, role });
+      // Fail-closed: ONLY an active assigned DEALER is eligible to own corrective tasks.
+      if (uid && name && o.role === "DEALER") {
+        eligibleOwners.push({ user_id: uid, full_name: name, role: "DEALER" });
       }
     }
   }
@@ -1495,6 +1495,10 @@ export function parseCorrectiveTask(raw: unknown): CorrectiveTaskDto | null {
     resolved_by: asOptionalString(raw.resolved_by),
     resolved_at: asOptionalString(raw.resolved_at),
     created_at: createdAt,
+    owner_eligible:
+      typeof raw.owner_eligible === "boolean" ? raw.owner_eligible : true,
+    eligible_dealer_user_id: asOptionalString(raw.eligible_dealer_user_id),
+    eligible_dealer_name: asOptionalString(raw.eligible_dealer_name),
     proof_attempts: attempts,
     decisions,
   };

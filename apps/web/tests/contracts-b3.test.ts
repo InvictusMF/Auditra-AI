@@ -645,6 +645,7 @@ describe("Batch 3 strict runtime contracts & canonical examples", () => {
       eligible_owners: [
         { user_id: "usr_dlr_1", full_name: "Dealer One", role: "DEALER" },
         { user_id: "usr_aud_1", full_name: "Auditor One", role: "AUDITOR" },
+        { user_id: "usr_adm_1", full_name: "Admin One", role: "ADMIN" },
       ],
       items: [
         {
@@ -659,8 +660,10 @@ describe("Batch 3 strict runtime contracts & canonical examples", () => {
       ],
     });
     assert.ok(preview);
-    assert.equal(preview.eligible_owners.length, 2);
+    // Negative assertion: AUDITOR and ADMIN entries must be rejected fail-closed!
+    assert.equal(preview.eligible_owners.length, 1);
     assert.equal(preview.eligible_owners[0]?.user_id, "usr_dlr_1");
+    assert.equal(preview.eligible_owners[0]?.role, "DEALER");
 
     const priv = parsePrivacyClearanceStatus({
       asset_type: "evidence",

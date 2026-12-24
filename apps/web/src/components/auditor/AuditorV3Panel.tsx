@@ -62,12 +62,14 @@ export function AuditorV3Panel({
   auditId,
   auditStatus,
   auditRevision,
+  externalRefreshKey = 0,
   onApproved,
   onStaleReload,
 }: {
   auditId: string;
   auditStatus: string;
   auditRevision: number;
+  externalRefreshKey?: number;
   onApproved: () => Promise<void>;
   onStaleReload: () => Promise<void>;
 }) {
@@ -119,17 +121,23 @@ export function AuditorV3Panel({
     const controller = new AbortController();
     void loadV3(controller.signal);
     return () => controller.abort();
-  }, [auditRevision, loadV3, refreshKey]);
+  }, [auditRevision, externalRefreshKey, loadV3, refreshKey]);
 
   const failedItems = useMemo(
     () => (preview?.items ?? []).filter((it) => it.final_outcome === "fail"),
     [preview],
   );
 
+  // Only an active DEALER assigned to this outlet can own corrective tasks.
+  const eligibleDealer = useMemo(
+    () => preview?.eligible_owners.find((o) => o.role === "DEALER") ?? null,
+    [preview],
+  );
+
   const updateTaskSpec = (ruleId: string, patch: Partial<TaskSpecDraft>) => {
     setTaskSpecs((prev) => {
       const existing = prev[ruleId] ?? {
-        owner_user_id: preview?.eligible_owners[0]?.user_id ?? "",
+        owner_user_id: eligibleDealer?.user_id ?? "",
         instruction: "",
         proof_requirement: "",
         severity: "major" as const,
@@ -144,7 +152,7 @@ export function AuditorV3Panel({
   };
 
   const applySuggestedTaskSpecs = () => {
-    const defaultOwner = preview?.eligible_owners[0]?.user_id ?? "";
+    const defaultOwner = eligibleDealer?.user_id ?? "";
     const suggestedDue = defaultIstPlusDays(7);
     setTaskSpecs((prev) => {
       const next = { ...prev };
@@ -173,6 +181,12 @@ export function AuditorV3Panel({
   const validationErrors = useMemo(() => {
     const errs: string[] = [];
     const nowMs = Date.now();
+    if (failedItems.length > 0 && !eligibleDealer) {
+      errs.push(
+        "No active DEALER is currently assigned to this outlet. Assign or activate an outlet dealer before approving failed rules.",
+      );
+      return errs;
+    }
     for (const item of failedItems) {
       const sp = taskSpecs[item.rule_id];
       if (!sp) {
@@ -180,7 +194,11 @@ export function AuditorV3Panel({
         continue;
       }
       if (!sp.owner_user_id.trim()) {
-        errs.push(`Select an eligible owner for ${item.rule_id}.`);
+        errs.push(`Select the active outlet dealer for ${item.rule_id}.`);
+      } else if (eligibleDealer && sp.owner_user_id.trim() !== eligibleDealer.user_id) {
+        errs.push(
+          `Selected owner for ${item.rule_id} is no longer the active outlet dealer (${eligibleDealer.full_name}). Update the owner and reconfirm.`,
+        );
       }
       if (sp.instruction.trim().length < 3) {
         errs.push(`Enter a corrective instruction (min 3 chars) for ${item.rule_id}.`);
@@ -194,7 +212,7 @@ export function AuditorV3Panel({
       }
     }
     return errs;
-  }, [failedItems, taskSpecs]);
+  }, [eligibleDealer, failedItems, taskSpecs]);
 
   const handleReuseDisposition = async (
     candidateId: string,
@@ -353,7 +371,12 @@ export function AuditorV3Panel({
               {canReviewOrApprove && (
                 <button
                   type="button"
-                  disabled={!preview.ready_for_approval || preview.has_undecided_items || approveBusy}
+                  disabled={
+                    !preview.ready_for_approval ||
+                    preview.has_undecided_items ||
+                    (failedItems.length > 0 && !eligibleDealer) ||
+                    approveBusy
+                  }
                   onClick={() => {
                     setApproveIdemKey(createIdempotencyKey("apr"));
                     setApproveOpen(true);
@@ -463,20 +486,32 @@ export function AuditorV3Panel({
                     </legend>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                       <label className="space-y-1">
-                        <span className="font-medium text-slate-700">Owner *</span>
+                        <span className="font-medium text-slate-700">Owner (Active Outlet Dealer) *</span>
                         <select
+                          aria-invalid={
+                            Boolean(sp.owner_user_id) &&
+                            (!eligibleDealer || sp.owner_user_id !== eligibleDealer.user_id)
+                          }
                           value={sp.owner_user_id}
                           onChange={(e) =>
                             updateTaskSpec(item.rule_id, { owner_user_id: e.target.value })
                           }
                           className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
                         >
-                          <option value="">Select eligible owner…</option>
-                          {preview.eligible_owners.map((o) => (
-                            <option key={o.user_id} value={o.user_id}>
-                              {o.full_name} ({o.role})
+                          <option value="">
+                            {eligibleDealer ? "Select active outlet dealer…" : "No active dealer assigned"}
+                          </option>
+                          {sp.owner_user_id &&
+                            (!eligibleDealer || sp.owner_user_id !== eligibleDealer.user_id) && (
+                              <option value={sp.owner_user_id}>
+                                {sp.owner_user_id} (Invalid / stale — change required)
+                              </option>
+                            )}
+                          {eligibleDealer && (
+                            <option value={eligibleDealer.user_id}>
+                              {eligibleDealer.full_name} (DEALER)
                             </option>
-                          ))}
+                          )}
                         </select>
                       </label>
                       <label className="space-y-1">

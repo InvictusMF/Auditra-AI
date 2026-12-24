@@ -443,7 +443,6 @@ export async function handleBatch3Route({
       open_task_count: 2,
       eligible_owners: [
         { user_id: "usr_dealer_s17", full_name: "Demo Dealer", role: "DEALER" },
-        { user_id: "usr_auditor_01", full_name: "Demo Auditor", role: "AUDITOR" },
       ],
       items: (aud.rules || []).map((r) => ({
         rule_id: r.rule_id,

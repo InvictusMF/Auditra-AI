@@ -14,6 +14,7 @@ import {
   createIdempotencyKey,
   decideTaskProof,
   getCorrectiveTask,
+  reassignTaskOwner,
   startCorrectiveTask,
   submitTaskProof,
   uploadTaskProofEvidence,
@@ -71,6 +72,10 @@ export default function CorrectiveTaskDetailPage({
   const [decisionReason, setDecisionReason] = useState("");
   const [deciding, setDeciding] = useState<"accept" | "reject" | null>(null);
   const [decisionIdemKey, setDecisionIdemKey] = useState(() => createIdempotencyKey("pvd"));
+
+  // Admin stale-owner recovery state
+  const [reassignReason, setReassignReason] = useState("");
+  const [reassignBusy, setReassignBusy] = useState(false);
 
   const loadData = useCallback(
     async (signal?: AbortSignal) => {
@@ -286,6 +291,69 @@ export default function CorrectiveTaskDetailPage({
 
       {!loading && task && (
         <div className="space-y-5">
+          {/* Stale/invalid owner recovery banner */}
+          {task.status !== "resolved" && task.owner_eligible === false && (
+            <section
+              role="alert"
+              className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950"
+            >
+              <p className="font-semibold">
+                Action Required: Task Owner No Longer Matches Active Outlet Dealer
+              </p>
+              <p>
+                Recorded owner <span className="font-mono">{task.owner_user_id}</span> is inactive or no longer assigned to this outlet. Proof uploads are blocked until an active DEALER is assigned.
+              </p>
+              {account.role === "ADMIN" && task.eligible_dealer_user_id ? (
+                <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center">
+                  <input
+                    type="text"
+                    value={reassignReason}
+                    onChange={(e) => setReassignReason(e.target.value)}
+                    placeholder="Reason for reassigning task owner (min 3 chars)"
+                    className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 sm:max-w-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={reassignBusy || reassignReason.trim().length < 3}
+                    onClick={async () => {
+                      if (!task.eligible_dealer_user_id || reassignBusy) {
+                        return;
+                      }
+                      setReassignBusy(true);
+                      setError(null);
+                      const res = await reassignTaskOwner({
+                        taskId: task.task_id,
+                        ownerUserId: task.eligible_dealer_user_id,
+                        reason: reassignReason,
+                        ifMatchRevision: taskRev,
+                        idempotencyKey: createIdempotencyKey("rso"),
+                      });
+                      setReassignBusy(false);
+                      if (res.kind === "ok") {
+                        setTask(res.payload);
+                        setTaskRev(res.revision ?? res.payload.revision);
+                        setReassignReason("");
+                        setNotice(
+                          `Reassigned task owner to ${res.payload.eligible_dealer_name ?? res.payload.owner_user_id}. Historical proof attempts preserved.`,
+                        );
+                        setRefreshKey((k) => k + 1);
+                      } else {
+                        setError(res.message);
+                      }
+                    }}
+                    className="inline-flex min-h-[36px] items-center rounded bg-amber-800 px-3 py-1.5 font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+                  >
+                    Reassign to {task.eligible_dealer_name ?? task.eligible_dealer_user_id}
+                  </button>
+                </div>
+              ) : account.role === "ADMIN" ? (
+                <p className="font-medium">
+                  Assign or activate a DEALER on outlet {task.outlet_id} before transferring ownership.
+                </p>
+              ) : null}
+            </section>
+          )}
+
           {/* Task header */}
           <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">

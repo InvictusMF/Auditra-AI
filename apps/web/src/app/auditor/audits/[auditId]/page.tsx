@@ -96,6 +96,7 @@ export default function AuditorReviewDetailPage({
   const [decisionReason, setDecisionReason] = useState("");
   const [naDecisionReason, setNaDecisionReason] = useState("");
   const [retakeReason, setRetakeReason] = useState("");
+  const [v3RefreshTick, setV3RefreshTick] = useState(0);
   const [retakeDueIst, setRetakeDueIst] = useState(() =>
     defaultFutureIstInput(48),
   );
@@ -454,6 +455,7 @@ export default function AuditorReviewDetailPage({
       );
       setDecisionReason("");
       setNaDecisionReason("");
+      setV3RefreshTick((t) => t + 1);
       void loadWorkspace({ silent: true });
       return;
     }
@@ -522,6 +524,7 @@ export default function AuditorReviewDetailPage({
       setDecisionNotice(
         `Retake requested for ${succeeded.join(", ")} (due ${formatIstDateTime(utcDue)}).`,
       );
+      setV3RefreshTick((t) => t + 1);
       void loadWorkspace({ silent: true });
       return;
     }
@@ -679,6 +682,7 @@ export default function AuditorReviewDetailPage({
               auditId={workspace.audit.audit_id}
               auditStatus={workspace.audit.status}
               auditRevision={workspace.audit.revision ?? 1}
+              externalRefreshKey={v3RefreshTick}
               onApproved={async () => {
                 await loadWorkspace({ silent: true });
               }}

@@ -1298,6 +1298,32 @@ export function decideTaskProof(
   });
 }
 
+export function reassignTaskOwner(
+  params: {
+    taskId: string;
+    ownerUserId: string;
+    reason: string;
+    ifMatchRevision: number;
+    idempotencyKey: string;
+  },
+  options?: RequestOptions,
+): Promise<B3ApiResult<CorrectiveTaskDto>> {
+  return requestB3({
+    method: "POST",
+    path: `/api/v1/tasks/${encodeURIComponent(params.taskId)}/reassign-owner`,
+    contextLabel: "Reassigning corrective task owner",
+    body: {
+      owner_user_id: params.ownerUserId.trim(),
+      reason: params.reason.trim(),
+    },
+    ifMatchRevision: params.ifMatchRevision,
+    idempotencyKey: params.idempotencyKey,
+    parse: parseCorrectiveTask,
+    signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
+  });
+}
+
 // ---------- Analytics ----------
 
 export interface AnalyticsCohortFilters {
