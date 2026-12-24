@@ -463,7 +463,12 @@ function AnalyticsContent() {
                 />
               </div>
             ) : (
-              <div className="mt-3 overflow-x-auto">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Compliance outcomes by rule severity table"
+                className="mt-3 overflow-x-auto rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
                 <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
                   <caption className="sr-only">Compliance outcomes by rule severity</caption>
                   <thead className="bg-slate-50 font-semibold text-slate-600">
@@ -508,7 +513,12 @@ function AnalyticsContent() {
                 <p className="mt-2 text-xs text-slate-500">No trend buckets match this cohort.</p>
               )
             ) : (
-              <div className="mt-3 overflow-x-auto">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Daily IST score averages table"
+                className="mt-3 overflow-x-auto rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
                 <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
                   <caption className="sr-only">Daily IST original and current score averages</caption>
                   <thead className="bg-slate-50 font-semibold text-slate-600">
@@ -560,7 +570,12 @@ function AnalyticsContent() {
                 </p>
               )}
               {rankings && rankings.rankings.length > 0 ? (
-                <div className="mt-3 overflow-x-auto">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Outlet rankings by baseline original score table"
+                  className="mt-3 overflow-x-auto rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
                   <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
                     <caption className="sr-only">Outlet rankings by immutable baseline original score</caption>
                     <thead className="bg-slate-50 font-semibold text-slate-600">
@@ -719,7 +734,12 @@ function AnalyticsContent() {
             {drilldown.length === 0 ? (
               <p className="mt-2 text-xs text-slate-500">No scored audits in this filter cohort.</p>
             ) : (
-              <div className="mt-3 overflow-x-auto">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Underlying scored audits table"
+                className="mt-3 overflow-x-auto rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
                 <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
                   <caption className="sr-only">Underlying scored audits for analytics cohort</caption>
                   <thead className="bg-slate-50 font-semibold text-slate-600">

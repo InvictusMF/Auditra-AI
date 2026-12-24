@@ -285,6 +285,54 @@ export interface ApprovalPreviewItemDto {
   is_repeat_failure: boolean;
 }
 
+export interface TaskOwnerOptionDto {
+  user_id: string;
+  full_name: string;
+  role: "DEALER" | "AUDITOR" | "ADMIN";
+}
+
+export interface CorrectiveTaskSpecInput {
+  rule_id: string;
+  owner_user_id: string;
+  instruction: string;
+  proof_requirement: string;
+  severity: "critical" | "major" | "minor";
+  due_at: string;
+}
+
+export type PrivacyClearanceDecision =
+  | "clear_no_mask"
+  | "clear_with_masks"
+  | "withhold_manual";
+
+export interface MaskRegionDto {
+  x_min: number;
+  y_min: number;
+  x_max: number;
+  y_max: number;
+  reason: string;
+}
+
+export interface PrivacyClearanceStatusDto {
+  asset_type: "evidence" | "correction_proof" | "reference_image";
+  asset_id: string;
+  audit_id: string | null;
+  media_url: string;
+  consent_status: "absent" | "granted" | "withdrawn" | "not_applicable";
+  privacy_disposition: string;
+  clearance_decision: string | null;
+  clearance_note: string | null;
+  cleared_by_user_id: string | null;
+  reviewer_role: string | null;
+  source_sha256_hex: string;
+  derived_sha256_hex: string | null;
+  exif_orientation: number | null;
+  width: number | null;
+  height: number | null;
+  masked_regions: MaskRegionDto[];
+  created_at: string | null;
+}
+
 export interface ApprovalPreviewDto {
   audit_id: string;
   lifecycle_version: "v2" | "v3";
@@ -302,6 +350,7 @@ export interface ApprovalPreviewDto {
    */
   has_undecided_items: boolean;
   pending_weight: number;
+  eligible_owners: TaskOwnerOptionDto[];
 }
 
 export interface BaselineApprovalReceiptDto {
@@ -1199,6 +1248,24 @@ export function parseApprovalPreview(raw: unknown): ApprovalPreviewDto | null {
       : asNonNegInt(raw.pending_weight) ?? 0;
   const hasUndecided = pendingWeight > 0 || items.some((it) => it.final_outcome === null);
 
+  const eligibleOwners: TaskOwnerOptionDto[] = [];
+  if (Array.isArray(raw.eligible_owners)) {
+    for (const o of raw.eligible_owners) {
+      if (!isRecord(o)) {
+        continue;
+      }
+      const uid = asNonEmptyString(o.user_id);
+      const name = asNonEmptyString(o.full_name);
+      const role =
+        o.role === "DEALER" || o.role === "AUDITOR" || o.role === "ADMIN"
+          ? o.role
+          : null;
+      if (uid && name && role) {
+        eligibleOwners.push({ user_id: uid, full_name: name, role });
+      }
+    }
+  }
+
   return {
     audit_id: auditId,
     lifecycle_version: raw.lifecycle_version === "v2" ? "v2" : "v3",
@@ -1211,6 +1278,7 @@ export function parseApprovalPreview(raw: unknown): ApprovalPreviewDto | null {
     items,
     has_undecided_items: hasUndecided,
     pending_weight: pendingWeight,
+    eligible_owners: eligibleOwners,
   };
 }
 
@@ -1908,4 +1976,84 @@ export function formatScoreOrDash(value: string | null | undefined): string {
     return "—";
   }
   return value.endsWith("%") ? value : `${value}%`;
+}
+
+export function parsePrivacyClearanceStatus(
+  raw: unknown,
+): PrivacyClearanceStatusDto | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const assetId = asNonEmptyString(raw.asset_id);
+  const mediaUrl = asNonEmptyString(raw.media_url);
+  const privacyDisposition = asNonEmptyString(raw.privacy_disposition);
+  const sourceSha = asNonEmptyString(raw.source_sha256_hex);
+  const assetType =
+    raw.asset_type === "evidence" ||
+    raw.asset_type === "correction_proof" ||
+    raw.asset_type === "reference_image"
+      ? raw.asset_type
+      : null;
+  const consentStatus =
+    raw.consent_status === "absent" ||
+    raw.consent_status === "granted" ||
+    raw.consent_status === "withdrawn" ||
+    raw.consent_status === "not_applicable"
+      ? raw.consent_status
+      : null;
+  if (
+    !assetId ||
+    !mediaUrl ||
+    !privacyDisposition ||
+    !sourceSha ||
+    !assetType ||
+    !consentStatus
+  ) {
+    return null;
+  }
+  const regions: MaskRegionDto[] = [];
+  if (Array.isArray(raw.masked_regions)) {
+    for (const r of raw.masked_regions) {
+      if (!isRecord(r)) {
+        continue;
+      }
+      const xMin = Number(r.x_min);
+      const yMin = Number(r.y_min);
+      const xMax = Number(r.x_max);
+      const yMax = Number(r.y_max);
+      if (
+        Number.isFinite(xMin) &&
+        Number.isFinite(yMin) &&
+        Number.isFinite(xMax) &&
+        Number.isFinite(yMax)
+      ) {
+        regions.push({
+          x_min: xMin,
+          y_min: yMin,
+          x_max: xMax,
+          y_max: yMax,
+          reason: asNonEmptyString(r.reason) ?? "pii_redaction",
+        });
+      }
+    }
+  }
+  return {
+    asset_type: assetType,
+    asset_id: assetId,
+    audit_id: asOptionalString(raw.audit_id),
+    media_url: mediaUrl,
+    consent_status: consentStatus,
+    privacy_disposition: privacyDisposition,
+    clearance_decision: asOptionalString(raw.clearance_decision),
+    clearance_note: asOptionalString(raw.clearance_note),
+    cleared_by_user_id: asOptionalString(raw.cleared_by_user_id),
+    reviewer_role: asOptionalString(raw.reviewer_role),
+    source_sha256_hex: sourceSha,
+    derived_sha256_hex: asOptionalString(raw.derived_sha256_hex),
+    exif_orientation: asNonNegInt(raw.exif_orientation),
+    width: asNonNegInt(raw.width),
+    height: asNonNegInt(raw.height),
+    masked_regions: regions,
+    created_at: asOptionalString(raw.created_at),
+  };
 }

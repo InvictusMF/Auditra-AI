@@ -19,6 +19,7 @@ import { ChecklistVersionDiffPanel } from "@/components/admin/ChecklistVersionDi
 import { AppShell } from "@/components/shell/AppShell";
 import { ChecklistRuleCard } from "@/components/shared/ChecklistRuleCard";
 import { PrivateImage } from "@/components/shared/PrivateImage";
+import { PrivacyClearancePanel } from "@/components/shared/PrivacyClearancePanel";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ErrorAlert } from "@/components/ui/ErrorAlert";
@@ -875,13 +876,18 @@ export default function ChecklistVersionBuilderPage({
                           </div>
 
                           {rule.reference_image_id ? (
-                            <div className="max-w-sm">
+                            <div className="space-y-2 max-w-lg">
                               <PrivateImage
                                 kind="reference"
                                 id={rule.reference_image_id}
                                 privateUrl={rule.reference_image_url}
                                 alt={`Reference standard for ${rule.title}`}
                                 className="max-h-40 w-full rounded object-contain"
+                              />
+                              <PrivacyClearancePanel
+                                mode="reference"
+                                referenceImageId={rule.reference_image_id}
+                                readOnly={!isDraft}
                               />
                             </div>
                           ) : (

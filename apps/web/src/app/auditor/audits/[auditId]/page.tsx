@@ -19,6 +19,7 @@ import { AuditorV3Panel } from "@/components/auditor/AuditorV3Panel";
 import { ProcessingStatusBadge } from "@/components/AnalysisStatus";
 import { AppShell } from "@/components/shell/AppShell";
 import { PrivateImage } from "@/components/shared/PrivateImage";
+import { PrivacyClearancePanel } from "@/components/shared/PrivacyClearancePanel";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ErrorAlert } from "@/components/ui/ErrorAlert";
 import { FormField, INPUT_BASE_CLASS } from "@/components/ui/FormField";
@@ -834,6 +835,21 @@ export default function AuditorReviewDetailPage({
                     isHistorical={showHistorical}
                     onAccessDenied={handleAccessDenied}
                   />
+
+                  {workspace.audit.lifecycle_version === "v3" &&
+                    displayedEvidenceList[selectedEvidenceIndex] && (
+                      <PrivacyClearancePanel
+                        mode="evidence"
+                        auditId={workspace.audit.audit_id}
+                        evidenceId={displayedEvidenceList[selectedEvidenceIndex].evidence_id}
+                        readOnly={
+                          account?.role !== "AUDITOR" ||
+                          workspace.audit.status === "closed" ||
+                          workspace.audit.status === "superseded" ||
+                          workspace.audit.status === "review_completed"
+                        }
+                      />
+                    )}
 
                   {activeRuleEntry.rule.reference_image_id && (
                     <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-4 shadow-xs">

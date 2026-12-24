@@ -441,6 +441,10 @@ export async function handleBatch3Route({
       score_preview: score,
       will_open_correction: true,
       open_task_count: 2,
+      eligible_owners: [
+        { user_id: "usr_dealer_s17", full_name: "Demo Dealer", role: "DEALER" },
+        { user_id: "usr_auditor_01", full_name: "Demo Auditor", role: "AUDITOR" },
+      ],
       items: (aud.rules || []).map((r) => ({
         rule_id: r.rule_id,
         title: r.title,
@@ -452,6 +456,123 @@ export async function handleBatch3Route({
       })),
     });
     return true;
+  }
+
+  // Evidence privacy status & clearance (stub)
+  const evPrivMatch = /^\/api\/v1\/audits\/([^/]+)\/evidence\/([^/]+)\/(privacy|privacy-clearance)$/.exec(pathname);
+  if (evPrivMatch) {
+    if (auth.account.role === "DEALER") {
+      sendError(res, 403, "FORBIDDEN", "Dealers cannot access privacy clearance diagnostics.");
+      return true;
+    }
+    const audId = decodeURIComponent(evPrivMatch[1]);
+    const evId = decodeURIComponent(evPrivMatch[2]);
+    if (evPrivMatch[3] === "privacy-clearance" && method === "POST") {
+      if (auth.account.role !== "AUDITOR") {
+        sendError(res, 403, "FORBIDDEN", "Only assigned auditor may clear evidence.");
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const decision = body?.decision || "clear_no_mask";
+      sendJson(res, 200, {
+        asset_type: "evidence",
+        asset_id: evId,
+        audit_id: audId,
+        media_url: `/api/v1/evidence/${encodeURIComponent(evId)}/file`,
+        consent_status: b3State.consents?.[audId] || "granted",
+        privacy_disposition: decision === "withhold_manual" ? "blocked_uncertain_masking" : "cleared",
+        clearance_decision: decision,
+        clearance_note: body?.reason || null,
+        cleared_by_user_id: auth.account.user_id,
+        reviewer_role: auth.account.role,
+        source_sha256_hex: "0".repeat(64),
+        derived_sha256_hex: "1".repeat(64),
+        exif_orientation: 1,
+        width: 800,
+        height: 600,
+        masked_regions: Array.isArray(body?.mask_regions) ? body.mask_regions : [],
+        created_at: new Date().toISOString(),
+      });
+      return true;
+    }
+    if (evPrivMatch[3] === "privacy" && method === "GET") {
+      sendJson(res, 200, {
+        asset_type: "evidence",
+        asset_id: evId,
+        audit_id: audId,
+        media_url: `/api/v1/evidence/${encodeURIComponent(evId)}/file`,
+        consent_status: b3State.consents?.[audId] || "granted",
+        privacy_disposition: "cleared",
+        clearance_decision: "clear_no_mask",
+        clearance_note: "Stub cleared",
+        cleared_by_user_id: "usr_auditor_01",
+        reviewer_role: "AUDITOR",
+        source_sha256_hex: "0".repeat(64),
+        derived_sha256_hex: "1".repeat(64),
+        exif_orientation: 1,
+        width: 800,
+        height: 600,
+        masked_regions: [],
+        created_at: new Date().toISOString(),
+      });
+      return true;
+    }
+  }
+
+  // Reference privacy status & clearance (stub)
+  const refPrivMatch = /^\/api\/v1\/reference-images\/([^/]+)\/(privacy|privacy-clearance)$/.exec(pathname);
+  if (refPrivMatch) {
+    if (auth.account.role !== "ADMIN") {
+      sendError(res, 403, "FORBIDDEN", "Only ADMIN may review reference image privacy.");
+      return true;
+    }
+    const refId = decodeURIComponent(refPrivMatch[1]);
+    if (refPrivMatch[2] === "privacy-clearance" && method === "POST") {
+      const body = await readJsonBody(req);
+      const decision = body?.decision || "clear_no_mask";
+      sendJson(res, 200, {
+        asset_type: "reference_image",
+        asset_id: refId,
+        audit_id: null,
+        media_url: `/api/v1/reference-images/${encodeURIComponent(refId)}/file`,
+        consent_status: "not_applicable",
+        privacy_disposition: decision === "withhold_manual" ? "blocked_uncertain_masking" : "cleared",
+        clearance_decision: decision,
+        clearance_note: body?.reason || null,
+        cleared_by_user_id: auth.account.user_id,
+        reviewer_role: "ADMIN",
+        source_sha256_hex: "2".repeat(64),
+        derived_sha256_hex: "3".repeat(64),
+        exif_orientation: 1,
+        width: 800,
+        height: 600,
+        masked_regions: Array.isArray(body?.mask_regions) ? body.mask_regions : [],
+        created_at: new Date().toISOString(),
+      });
+      return true;
+    }
+    if (refPrivMatch[2] === "privacy" && method === "GET") {
+      sendJson(res, 200, {
+        asset_type: "reference_image",
+        asset_id: refId,
+        audit_id: null,
+        media_url: `/api/v1/reference-images/${encodeURIComponent(refId)}/file`,
+        consent_status: "not_applicable",
+        privacy_disposition: "cleared",
+        clearance_decision: "clear_no_mask",
+        clearance_note: "Stub reference cleared",
+        cleared_by_user_id: "usr_admin_01",
+        reviewer_role: "ADMIN",
+        source_sha256_hex: "2".repeat(64),
+        derived_sha256_hex: "3".repeat(64),
+        exif_orientation: 1,
+        width: 800,
+        height: 600,
+        masked_regions: [],
+        created_at: new Date().toISOString(),
+      });
+      return true;
+    }
   }
 
   // Reuse candidates

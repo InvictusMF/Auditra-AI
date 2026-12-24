@@ -35,6 +35,7 @@ import {
   parseCorrectiveTaskList,
   parseNotification,
   parseNotificationsList,
+  parsePrivacyClearanceStatus,
   parseReportSnapshot,
   parseReportSnapshotList,
   parseReuseCandidate,
@@ -61,8 +62,12 @@ import {
   type ConsentDecision,
   type ConsentRecordDto,
   type CorrectiveTaskDto,
+  type CorrectiveTaskSpecInput,
+  type MaskRegionDto,
   type NotificationDto,
   type NotificationsListDto,
+  type PrivacyClearanceDecision,
+  type PrivacyClearanceStatusDto,
   type ReportAudience,
   type ReportSnapshotDto,
   type ReportStage,
@@ -1038,21 +1043,105 @@ export function completeReviewV3(
   params: {
     auditId: string;
     summaryNote?: string;
+    taskSpecs?: CorrectiveTaskSpecInput[];
     ifMatchRevision: number;
     idempotencyKey: string;
   },
   options?: RequestOptions,
 ): Promise<B3ApiResult<BaselineApprovalReceiptDto>> {
+  const body: Record<string, unknown> = {};
+  if (params.summaryNote?.trim()) {
+    body.summary_note = params.summaryNote.trim();
+  }
+  if (params.taskSpecs !== undefined) {
+    body.task_specs = params.taskSpecs;
+  }
   return requestB3({
     method: "POST",
     path: `/api/v1/audits/${encodeURIComponent(params.auditId)}/complete-review`,
     contextLabel: "Approving audit baseline",
-    body: {
-      summary_note: params.summaryNote?.trim() || undefined,
-    },
+    body,
     ifMatchRevision: params.ifMatchRevision,
     idempotencyKey: params.idempotencyKey,
     parse: parseBaselineApprovalReceipt,
+    signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
+  });
+}
+
+export function getEvidencePrivacyStatus(
+  auditId: string,
+  evidenceId: string,
+  options?: RequestOptions,
+): Promise<B3ApiResult<PrivacyClearanceStatusDto>> {
+  return requestB3({
+    method: "GET",
+    path: `/api/v1/audits/${encodeURIComponent(auditId)}/evidence/${encodeURIComponent(evidenceId)}/privacy`,
+    contextLabel: "Loading evidence privacy clearance status",
+    parse: parsePrivacyClearanceStatus,
+    signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
+  });
+}
+
+export function recordEvidencePrivacyClearance(
+  params: {
+    auditId: string;
+    evidenceId: string;
+    decision: PrivacyClearanceDecision;
+    maskRegions: MaskRegionDto[];
+    reason: string;
+  },
+  options?: RequestOptions,
+): Promise<B3ApiResult<PrivacyClearanceStatusDto>> {
+  return requestB3({
+    method: "POST",
+    path: `/api/v1/audits/${encodeURIComponent(params.auditId)}/evidence/${encodeURIComponent(params.evidenceId)}/privacy-clearance`,
+    contextLabel: "Recording evidence privacy clearance",
+    body: {
+      decision: params.decision,
+      mask_regions: params.maskRegions,
+      reason: params.reason.trim(),
+    },
+    parse: parsePrivacyClearanceStatus,
+    signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
+  });
+}
+
+export function getReferencePrivacyStatus(
+  referenceImageId: string,
+  options?: RequestOptions,
+): Promise<B3ApiResult<PrivacyClearanceStatusDto>> {
+  return requestB3({
+    method: "GET",
+    path: `/api/v1/reference-images/${encodeURIComponent(referenceImageId)}/privacy`,
+    contextLabel: "Loading reference privacy clearance status",
+    parse: parsePrivacyClearanceStatus,
+    signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
+  });
+}
+
+export function recordReferencePrivacyClearance(
+  params: {
+    referenceImageId: string;
+    decision: PrivacyClearanceDecision;
+    maskRegions: MaskRegionDto[];
+    reason: string;
+  },
+  options?: RequestOptions,
+): Promise<B3ApiResult<PrivacyClearanceStatusDto>> {
+  return requestB3({
+    method: "POST",
+    path: `/api/v1/reference-images/${encodeURIComponent(params.referenceImageId)}/privacy-clearance`,
+    contextLabel: "Recording reference privacy clearance",
+    body: {
+      decision: params.decision,
+      mask_regions: params.maskRegions,
+      reason: params.reason.trim(),
+    },
+    parse: parsePrivacyClearanceStatus,
     signal: options?.signal,
     timeoutMs: options?.timeoutMs,
   });
